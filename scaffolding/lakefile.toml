@@ -1,0 +1,10 @@
+name = "scaffold"
+version = "0.1.0"
+defaultTargets = ["Scaffold"]
+
+[[require]]
+name = "Togepi"
+path = ".."
+
+[[lean_lib]]
+name = "Scaffold"

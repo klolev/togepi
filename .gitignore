@@ -1,1 +1,4 @@
 /.lake
+/scaffolding/.lake
+/scaffolding/lake-manifest.json
+/scaffolding/lean-toolchain
