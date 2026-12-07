@@ -1,4 +1,8 @@
-import Lean.Data.Json
+module
+
+public import Lean.Data.Json
+
+@[expose] public section
 
 namespace Togepi
 

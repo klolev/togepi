@@ -1,8 +1,15 @@
-import Togepi.K8s.Core.V1.ConfigMap
-import Togepi.K8s.Core.V1.Secret
-import Togepi.K8s.Core.V1.ServiceAccount
-import Togepi.K8s.Core.V1.PersistentVolumeClaim
-import Lean.Elab.Tactic
+module
+
+public import Togepi.K8s.Core.V1.ConfigMap
+public import Togepi.K8s.Core.V1.Secret
+public import Togepi.K8s.Core.V1.ServiceAccount
+public import Togepi.K8s.Core.V1.PersistentVolumeClaim
+public import Togepi.K8s.Core.V1.PortName
+meta import Togepi.K8s.Core.V1.PortName
+public meta import Lean.Elab.Tactic
+
+@[expose] public section
+
 open Lean (Json ToJson toJson)
 
 namespace Togepi
@@ -17,10 +24,10 @@ structure EnvVar (ns : Namespace) where
   private mk ::
   source : Json
 
-def EnvVar.value (value : String) : EnvVar ns :=
+@[no_expose] def EnvVar.value (value : String) : EnvVar ns :=
   ⟨Json.mkObj [("value", toJson value)]⟩
 
-def EnvVar.fromKey [HasKeys α] [KeySource α] (ref : KeyRef α ns) : EnvVar ns :=
+@[no_expose] def EnvVar.fromKey [HasKeys α] [KeySource α] (ref : KeyRef α ns) : EnvVar ns :=
   ⟨Json.mkObj [("valueFrom", Json.mkObj [(KeySource.keyRefField α,
     compactObject [("name", toJson ref.name), ("key", toJson (Keys.name ref.key)),
       ("optional", if Keys.optional ref.key then toJson true else .null)])])]⟩
@@ -50,7 +57,6 @@ def VolumeSource.exclusiveClaim? : VolumeSource → Option String
   | _ => none
 
 structure Volume (ns : Namespace) where
-  private mk ::
   source : VolumeSource
   readOnly : Bool := false
   subPath : Option String := none
@@ -100,14 +106,6 @@ instance : ToJson (Container ns) where
 
 def Container.portNames (containers : KeyMap (Container ns)) : List String :=
   containers.entries.flatMap (·.2.ports.keys)
-
-def validPortName (name : String) : Bool :=
-  let chars := name.toList
-  0 < chars.length && chars.length ≤ 15
-    && chars.all (fun c => c.isLower || c.isDigit || c == '-')
-    && chars.any Char.isLower
-    && chars.head? != some '-' && chars.getLast? != some '-'
-    && !(chars.zip chars.tail).any (· == ('-', '-'))
 
 structure DistinctPorts (ports : List (String × Nat)) : Prop where
   names : (ports.map (·.1)).eraseDups = ports.map (·.1)

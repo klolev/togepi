@@ -1,4 +1,9 @@
-import Togepi.Core
+module
+
+public import Togepi.Core
+
+@[expose] public section
+
 open Lean (Json ToJson)
 
 namespace Togepi

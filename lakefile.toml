@@ -14,7 +14,3 @@ name = "togepi"
 root = "Main"
 supportInterpreter = true
 
-[[require]]
-name = "«lean4-base64»"
-git = "https://github.com/predictable-machines/lean4-base64"
-rev = "v0.1.2"

@@ -1,11 +1,15 @@
-import Lean.Util.Recognizers
-import Lean.Elab.Tactic
+module
+
+public meta import Lean.Util.Recognizers
+public meta import Lean.Elab.Tactic
+
+@[expose] public section
 
 namespace Togepi
 
 open Lean
 
-def stringLits? (e : Expr) : Option (List String) :=
+meta def stringLits? (e : Expr) : Option (List String) :=
   e.listLit?.map fun (_, xs) => xs.filterMap fun (x : Expr) => match x with
     | .lit (.strVal s) => some s
     | _ => none

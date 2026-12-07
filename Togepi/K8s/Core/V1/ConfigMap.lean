@@ -1,5 +1,9 @@
-import Togepi.Core
-import Base64
+module
+
+public import Togepi.Core
+
+@[expose] public section
+
 open Lean (Json ToJson toJson)
 
 namespace Togepi
@@ -12,6 +16,6 @@ instance : Kind (ConfigMap K) := ⟨⟨"", "v1", "ConfigMap"⟩⟩
 instance [Keys K] : HasKeys (ConfigMap K) := ⟨K⟩
 
 instance [ToJson K] : ToJson (ConfigMap K ns) where
-  toJson c := compactObject [("data", toJson c.data), ("binaryData", c.binaryData.toJsonWith (toJson ∘ Base64.encode))]
+  toJson c := compactObject [("data", toJson c.data), ("binaryData", c.binaryData.toJsonWith (toJson ∘ base64))]
 
 end Togepi

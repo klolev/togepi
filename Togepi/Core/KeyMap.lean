@@ -1,5 +1,10 @@
-import Lean.Data.Json
-import Lean.Elab.Tactic
+module
+
+public import Lean.Data.Json
+public meta import Lean.Elab.Tactic
+
+@[expose] public section
+
 open Lean (Json ToJson toJson)
 
 namespace Togepi
@@ -25,15 +30,13 @@ elab "unique_keys" : tactic => do
     throwError "can't prove these keys are distinct at compile time: {MessageData.joinSep pairs ", "}\nuse literal keys, or pass a proof with (unique := ...)"
 
 structure KeyMap (β : Type) where
-  private mk ::
   entries : List (String × β)
+  unique : (entries.map (·.1)).Nodup
 
-set_option linter.unusedVariables false in
-def KeyMap.ofList (pairs : List (String × β))
-    (unique : (pairs.map (·.1)).Nodup := by unique_keys) : KeyMap β :=
-  ⟨pairs⟩
+def KeyMap.ofList (pairs : List (String × β)) (unique : (pairs.map (·.1)).Nodup := by unique_keys) : KeyMap β :=
+  ⟨pairs, unique⟩
 
-instance : EmptyCollection (KeyMap β) := ⟨⟨[]⟩⟩
+instance : EmptyCollection (KeyMap β) := ⟨⟨[], .nil⟩⟩
 
 syntax keyMapKey := str <|> ("(" term ")")
 syntax keyMapEntry := keyMapKey " := " term
@@ -52,11 +55,17 @@ elab_rules (kind := keyMapLiteral) : term <= expectedType
 
 def KeyMap.keys (m : KeyMap β) : List String := m.entries.map (·.1)
 
+theorem KeyMap.keys_filterMap_sublist (entries : List (String × β)) (f : β → Option γ) :
+    ((entries.filterMap fun (k, v) => (f v).map (k, ·)).map (·.1)).Sublist (entries.map (·.1)) := by
+  induction entries with
+  | nil => simp
+  | cons entry entries ih => cases h : f entry.2 <;> simp [h, ih.cons, ih.cons_cons]
+
 def KeyMap.filterMap (m : KeyMap β) (f : β → Option γ) : KeyMap γ :=
-  ⟨m.entries.filterMap fun (k, v) => (f v).map (k, ·)⟩
+  ⟨m.entries.filterMap fun (k, v) => (f v).map (k, ·), m.unique.sublist (keys_filterMap_sublist _ f)⟩
 
 def KeyMap.filter (m : KeyMap β) (keep : String → β → Bool) : KeyMap β :=
-  ⟨m.entries.filter fun (k, v) => keep k v⟩
+  ⟨m.entries.filter fun (k, v) => keep k v, m.unique.sublist ((List.filter_sublist).map _)⟩
 
 instance [ToJson β] : ToJson (KeyMap β) where
   toJson m := Json.mkObj <| m.entries.map fun (k, v) => (k, toJson v)

@@ -1,5 +1,10 @@
-import Togepi.Core.Keys
-import Togepi.Core.Kind
+module
+
+public import Togepi.Core.Keys
+public import Togepi.Core.Kind
+
+@[expose] public section
+
 open Lean (Json ToJson toJson)
 
 namespace Togepi
@@ -35,9 +40,9 @@ structure KeyRef {N : Type} (α : N → Type) [HasKeys α] (ns : N) where
 
 def Object.of (α : N → Type) (ns : N) (o : Object α ns) : Object α ns := o
 
-def Object.ref (o : Object α ns l a) : Reference α ns := ⟨o.metadata.name⟩
+@[no_expose] def Object.ref (o : Object α ns l a) : Reference α ns := ⟨o.metadata.name⟩
 
-def Reference.key [HasKeys α] (r : Reference α ns) (key : Keys.Key (HasKeys.Data α)) : KeyRef α ns :=
+@[no_expose] def Reference.key [HasKeys α] (r : Reference α ns) (key : Keys.Key (HasKeys.Data α)) : KeyRef α ns :=
   ⟨r.name, key⟩
 
 def Reference.id [Scope N] [Kind α] (r : Reference (N := N) α ns) : ObjectId :=

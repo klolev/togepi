@@ -18,9 +18,9 @@ def labelled : Object (ConfigMap StringMap) "prod" AppLabels :=
 #guard (toJson labelled).compress ==
   "{\"apiVersion\":\"v1\",\"data\":{},\"kind\":\"ConfigMap\",\"metadata\":{\"labels\":{\"app.kubernetes.io/name\":\"togepi\",\"tier\":\"web\"},\"name\":\"x\",\"namespace\":\"prod\"}}"
 
-#guard ["", "f", "fo", "foo", "foob", "fooba", "foobar"].map (Base64.encode ·.toUTF8) ==
+#guard ["", "f", "fo", "foo", "foob", "fooba", "foobar"].map (base64 ·.toUTF8) ==
   ["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"]
-#guard Base64.encode ⟨#[0, 255, 254, 253]⟩ == "AP/+/Q=="
+#guard base64 ⟨#[0, 255, 254, 253]⟩ == "AP/+/Q=="
 
 def binary : Object (Secret Credentials) "prod" :=
   { metadata := { name := "binary" }, body := { data := { password := "x" }, binaryData := { "blob" := ⟨#[0, 255]⟩ } } }

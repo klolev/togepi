@@ -1,5 +1,10 @@
-import Togepi.Core.Object
-import Togepi.Core.Yaml
+module
+
+public import Togepi.Core.Object
+public import Togepi.Core.Yaml
+
+@[expose] public section
+
 open Lean (Json ToJson toJson)
 
 namespace Togepi
@@ -33,11 +38,11 @@ def Bundle.problems (objects : List AnyObject) : List String :=
 
 open Lean Elab Tactic Meta
 
-private unsafe def evalProblemsUnsafe (e : Expr) : MetaM (List String) :=
+private meta unsafe def evalProblemsUnsafe (e : Expr) : MetaM (List String) :=
   evalExpr (List String) (mkApp (.const ``List [0]) (.const ``String [])) e
 
 @[implemented_by evalProblemsUnsafe]
-private opaque evalProblems (e : Expr) : MetaM (List String)
+private meta opaque evalProblems (e : Expr) : MetaM (List String)
 
 elab "valid_bundle" : tactic => do
   let objects := (← instantiateMVars (← getMainTarget)).appArg!

@@ -1,2 +1,4 @@
-import Togepi.Core
-import Togepi.K8s
+module
+
+public import Togepi.Core
+public import Togepi.K8s

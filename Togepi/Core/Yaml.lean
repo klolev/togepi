@@ -1,4 +1,9 @@
-import Lean.Data.Json
+module
+
+public import Lean.Data.Json
+
+@[expose] public section
+
 open Lean (Json)
 
 namespace Togepi.Yaml

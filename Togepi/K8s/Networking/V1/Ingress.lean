@@ -1,5 +1,10 @@
-import Togepi.K8s.Core.V1.Service
-import Togepi.K8s.Core.V1.Secret
+module
+
+public import Togepi.K8s.Core.V1.Service
+public import Togepi.K8s.Core.V1.Secret
+
+@[expose] public section
+
 open Lean (Json ToJson toJson)
 
 namespace Togepi
@@ -18,7 +23,7 @@ structure IngressBackend (ns : Namespace) where
   port : String
 
 set_option linter.unusedVariables false in
-def IngressBackend.of (service : Object Service ns) (port : String)
+@[no_expose] def IngressBackend.of (service : Object Service ns) (port : String)
     (exposed : port ∈ service.body.portNames := by port_exposed) : IngressBackend ns :=
   ⟨service.metadata.name, port⟩
 

@@ -1,4 +1,9 @@
-import Togepi.K8s.Core.V1.ServiceAccount
+module
+
+public import Togepi.K8s.Core.V1.ServiceAccount
+
+@[expose] public section
+
 open Lean (Json ToJson toJson)
 
 namespace Togepi
@@ -28,7 +33,7 @@ inductive RoleRef (ns : Namespace)
 instance : Coe (Reference ClusterRole ()) (RoleRef ns) := ⟨.cluster⟩
 instance : Coe (Reference Role ns) (RoleRef ns) := ⟨.role⟩
 
-private def roleRefJson (kind name : String) : Json :=
+def roleRefJson (kind name : String) : Json :=
   Json.mkObj [("apiGroup", "rbac.authorization.k8s.io"), ("kind", toJson kind), ("name", toJson name)]
 
 instance : ToJson (RoleRef ns) where
@@ -38,7 +43,7 @@ instance : ToJson (RoleRef ns) where
 
 abbrev Subject := (subjectNamespace : Namespace) × Reference ServiceAccount subjectNamespace
 
-private def renderSubjects (subjects : List Subject) : Json :=
+def renderSubjects (subjects : List Subject) : Json :=
   toJson <| subjects.map fun ⟨subjectNamespace, account⟩ => Json.mkObj
     [("kind", "ServiceAccount"), ("name", toJson account.name), ("namespace", toJson subjectNamespace)]
 

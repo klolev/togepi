@@ -1,4 +1,9 @@
-import Togepi.K8s.Core.V1.Pod
+module
+
+public import Togepi.K8s.Core.V1.Pod
+
+@[expose] public section
+
 open Lean (Json ToJson toJson)
 
 namespace Togepi

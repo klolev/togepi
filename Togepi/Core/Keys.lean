@@ -1,6 +1,10 @@
-import Togepi.Core.KeyMap
-import Lean.Elab.Command
-import Lean.Elab.Deriving.Basic
+module
+
+public import Togepi.Core.KeyMap
+public meta import Lean.Elab.Command
+public meta import Lean.Elab.Deriving.Basic
+
+@[expose] public section
 
 namespace Togepi
 
@@ -18,7 +22,7 @@ instance : Keys StringMap where
 
 open Lean Elab Command Meta
 
-private def optionalFields (structName : Name) (fields : Array Name) : CommandElabM (Array Bool) := liftTermElabM do
+private meta def optionalFields (structName : Name) (fields : Array Name) : CommandElabM (Array Bool) := liftTermElabM do
   let string := Expr.const ``String []
   fields.mapM fun f => do
     forallTelescope (← inferType (← mkConstWithLevelParams (structName ++ f))) fun _ type => do
@@ -26,7 +30,7 @@ private def optionalFields (structName : Name) (fields : Array Name) : CommandEl
       if ← isDefEq type (mkApp (.const ``Option [0]) string) then return true
       throwError "field {f} of {structName} must be a String or Option String, but has type {type}"
 
-def deriveKeys (structName : Name) (renames : Array (Name × String) := #[]) : CommandElabM Unit := do
+meta def deriveKeys (structName : Name) (renames : Array (Name × String) := #[]) : CommandElabM Unit := do
   let env ← getEnv
   unless isStructure env structName do throwError "{structName} is not a structure"
   let fields := getStructureFieldsFlattened env structName (includeSubobjectFields := false)
@@ -50,7 +54,7 @@ def deriveKeys (structName : Name) (renames : Array (Name × String) := #[]) : C
     toStringMap value := (KeyMap.ofList [$[($keyNames, ($values : Option String))],*]).filterMap id))
   elabCommand (← `(instance : Lean.ToJson $(mkIdent structName) := ⟨fun value => Lean.toJson (Keys.toStringMap value)⟩))
 
-initialize registerDerivingHandler ``Keys fun declNames => do
+meta initialize registerDerivingHandler ``Keys fun declNames => do
   declNames.forM (deriveKeys ·)
   return true
 
