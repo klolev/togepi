@@ -7,10 +7,17 @@ testDriver = "Tests"
 name = "Togepi"
 
 [[lean_lib]]
+name = "L4YAML"
+srcDir = "Vendored/L4YAML"
+roots = ["L4YAML.Parser.Composition"]
+globs = ["L4YAML.+"]
+
+[[lean_lib]]
 name = "Tests"
 
 [[lean_exe]]
 name = "togepi"
 root = "Main"
 supportInterpreter = true
+
 

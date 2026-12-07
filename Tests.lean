@@ -9,3 +9,4 @@ import Tests.Ingress
 import Tests.Rbac
 import Tests.Volumes
 import Tests.Yaml
+import Tests.YamlParse

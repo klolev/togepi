@@ -14,4 +14,4 @@ jobs:
       - uses: leanprover/lean-action@v1
       - name: Build the project template
         run: lake build
-        working-directory: scaffolding
+        working-directory: Scaffolding

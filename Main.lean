@@ -25,7 +25,7 @@ def initProject (project : String) : IO UInt32 := do
   let togepi := (← IO.appPath).parent.bind (·.parent) |>.bind (·.parent) |>.bind (·.parent)
   let some togepi := togepi | IO.eprintln "togepi: can't locate the togepi sources"; return 1
   let togepi ← IO.FS.realPath togepi
-  let scaffolding := togepi / "scaffolding"
+  let scaffolding := togepi / "Scaffolding"
   let library := libraryName project
   let rename (text : String) := text.replace "Scaffold" library |>.replace "scaffold" project
   for source in ← scaffolding.walkDir (enter := fun path => pure !ignored path) do
