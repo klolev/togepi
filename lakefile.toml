@@ -1,0 +1,19 @@
+name = "Togepi"
+version = "0.1.0"
+defaultTargets = ["togepi"]
+testDriver = "Tests"
+
+[[lean_lib]]
+name = "Togepi"
+
+[[lean_lib]]
+name = "Tests"
+
+[[lean_exe]]
+name = "togepi"
+root = "Main"
+
+[[require]]
+name = "«lean4-base64»"
+git = "https://github.com/predictable-machines/lean4-base64"
+rev = "v0.1.2"

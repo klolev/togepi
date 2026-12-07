@@ -1,0 +1,170 @@
+import Tests.Fixtures
+open Lean Togepi Tests
+
+namespace Tests.Deployment
+
+def web (ns : Namespace) :=
+  Object.of (Deployment AppLabels _) ns
+  { metadata := { name := "web" }
+    body :=
+      { replicas := 3
+        labels := { app := "web", tier := "frontend" }
+        selector := some [.app]
+        spec :=
+          { containers := {
+              "web" := { image := "nginx", ports := { "http" := 80 } },
+              "exporter" := { image := "exporter", ports := { "metrics" := 9090 } } } } } }
+
+def service (ns : Namespace) : Object Service ns :=
+  { metadata := { name := "web" }
+    body := { selector := (web ns).selector, ports := [{ target := "http" }, { target := "metrics", port := some 9100 }] } }
+
+example (ns : Namespace) : Object (Deployment AppLabels ["http", "metrics"]) ns := web ns
+
+#guard (toJson (web "prod")).compress ==
+  "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":3,\"selector\":{\"matchLabels\":{\"app.kubernetes.io/name\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app.kubernetes.io/name\":\"web\",\"tier\":\"frontend\"}},\"spec\":{\"containers\":[{\"image\":\"nginx\",\"name\":\"web\",\"ports\":[{\"containerPort\":80,\"name\":\"http\"}]},{\"image\":\"exporter\",\"name\":\"exporter\",\"ports\":[{\"containerPort\":9090,\"name\":\"metrics\"}]}]}}}}"
+#guard (toJson (service "prod")).compress ==
+  "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"ports\":[{\"name\":\"http\",\"port\":80,\"targetPort\":\"http\"},{\"name\":\"metrics\",\"port\":9100,\"targetPort\":\"metrics\"}],\"selector\":{\"app.kubernetes.io/name\":\"web\"}}}"
+
+def allLabels : Object (Deployment AppLabels []) "prod" :=
+  { metadata := { name := "all" }, body := { labels := { app := "web", tier := "x" }, spec := { containers := {} } } }
+
+#guard (toJson (allLabels.selector)).compress ==
+  "{\"matchLabels\":{\"app.kubernetes.io/name\":\"web\",\"tier\":\"x\"}}"
+
+def httpService [Keys L] (d : Object (Deployment L ports) ns) (exposed : "http" ∈ ports := by port_exposed) :
+    Object Service ns :=
+  { metadata := { name := d.metadata.name }, body := { selector := d.selector, ports := [{ target := "http", exposed }] } }
+
+example (ns : Namespace) : Object Service ns := httpService (web ns)
+
+/--
+error: could not synthesize default value for parameter 'exposed' using tactics
+---
+error: port http is not exposed; there are no exposed ports
+-/
+#guard_msgs in
+example : Object Service "prod" := httpService allLabels
+
+/--
+error: could not synthesize default value for field 'exposed' of 'Togepi.ServicePort' using tactics
+---
+error: port grpc is not exposed; exposed ports: http, metrics
+-/
+#guard_msgs in
+example (ns : Namespace) : Object Service ns :=
+  { metadata := { name := "web" }, body := { selector := (web ns).selector, ports := [{ target := "grpc" }] } }
+
+/--
+error: Type mismatch
+  (web "default").selector
+has type
+  Selector ["http", "metrics"] "default"
+but is expected to have type
+  (exposedPorts : List String) × Selector exposedPorts ns
+-/
+#guard_msgs in
+example (ns : Namespace) : Object Service ns :=
+  { metadata := { name := "web" }, body := { selector := (web "default").selector, ports := [] } }
+
+/--
+error: could not synthesize default value for field 'portsMatch' of 'Togepi.PodSpec' using tactics
+---
+error: containers expose ports missing from the declared port list: admin
+-/
+#guard_msgs in
+example (ns : Namespace) : PodSpec ["http"] ns :=
+  { containers := { "web" := { image := "nginx", ports := { "http" := 80, "admin" := 8000 } } } }
+
+/--
+error: could not synthesize default value for field 'portsMatch' of 'Togepi.PodSpec' using tactics
+---
+error: declared ports that no container exposes: metrics
+-/
+#guard_msgs in
+example (ns : Namespace) : PodSpec ["http", "metrics"] ns :=
+  { containers := { "web" := { image := "nginx", ports := { "http" := 80 } } } }
+
+/--
+error: Unknown constant `Togepi.Keys.Key.name`
+
+Note: Inferred this name from the expected resulting type of `.name`:
+  Keys.Key AppLabels
+---
+error: Unknown constant `Tests.AppLabels.Key.name`
+
+Note: Inferred this name from the expected resulting type of `.name`:
+  Keys.Key AppLabels
+-/
+#guard_msgs in
+example : Object (Deployment AppLabels []) "prod" :=
+  { metadata := { name := "web" }
+    body := { labels := { app := "web", tier := "x" }, selector := some [.name], spec := { containers := {} } } }
+
+/--
+error: could not synthesize default value for field 'distinctPorts' of 'Togepi.PodSpec' using tactics
+---
+error: port names used more than once: http
+-/
+#guard_msgs in
+example (ns : Namespace) : PodSpec ["http"] ns :=
+  { containers := {
+      "web" := { image := "nginx", ports := { "http" := 80 } },
+      "proxy" := { image := "envoy", ports := { "http" := 8080 } } } }
+
+#guard ["http", "metrics-9", "a"].all validPortName
+#guard ["metricsPort", "-x", "x-", "a--b", "123", "abcdefghijklmnop", ""].all (!validPortName ·)
+
+/--
+error: could not synthesize default value for field 'portsMatch' of 'Togepi.PodSpec' using tactics
+---
+error: invalid port names (1-15 lowercase letters, digits or single '-', with at least one letter): metricsPort
+-/
+#guard_msgs in
+example (ns : Namespace) : PodSpec ["metricsPort"] ns :=
+  { containers := { "web" := { image := "nginx", ports := { "metricsPort" := 9090 } } } }
+
+/--
+error: could not synthesize default value for field 'distinctPorts' of 'Togepi.PodSpec' using tactics
+---
+error: port 80 is used by more than one port: http, admin
+-/
+#guard_msgs in
+example (ns : Namespace) : PodSpec ["http", "admin"] ns :=
+  { containers := {
+      "web" := { image := "nginx", ports := { "http" := 80 } },
+      "admin" := { image := "admin", ports := { "admin" := 80 } } } }
+
+/--
+error: could not synthesize default value for field 'distinctPorts' of 'Togepi.PodSpec' using tactics
+---
+error: port 80 is used by more than one port: http, alt
+-/
+#guard_msgs in
+example (ns : Namespace) : PodSpec ["http", "alt"] ns :=
+  { containers := { "web" := { image := "nginx", ports := { "http" := 80, "alt" := 80 } } } }
+
+/--
+error: could not synthesize default value for field 'distinctPorts' of 'Togepi.Service' using tactics
+---
+error: port names used more than once: http
+-/
+#guard_msgs in
+example (ns : Namespace) : Object Service ns :=
+  { metadata := { name := "web" }, body := { selector := (web ns).selector, ports := [{ target := "http" }, { target := "http" }] } }
+
+/--
+error: could not synthesize default value for field 'distinctPorts' of 'Togepi.Service' using tactics
+---
+error: port 80 is used by more than one port: http, metrics
+-/
+#guard_msgs in
+example (ns : Namespace) : Object Service ns :=
+  { metadata := { name := "web" }
+    body := { selector := (web ns).selector, ports := [{ target := "http" }, { target := "metrics", port := some 80 }] } }
+
+example (ns : Namespace) : Object Service ns :=
+  { metadata := { name := "web" }
+    body := { selector := (web ns).selector, ports := [{ target := "http", port := some 8080 }, { target := "metrics", port := some 80 }] } }
+
+end Tests.Deployment

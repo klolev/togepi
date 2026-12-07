@@ -1,0 +1,16 @@
+{"version": "1.3.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"url": "https://github.com/predictable-machines/lean4-base64",
+   "type": "git",
+   "subDir": null,
+   "scope": "",
+   "rev": "0f457b464797b5c4bde04548307f02f58ffebbd5",
+   "name": "«lean4-base64»",
+   "manifestFile": "lake-manifest.json",
+   "inputRev": "v0.1.2",
+   "inherited": false,
+   "configFile": "lakefile.lean"}],
+ "name": "Togepi",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}

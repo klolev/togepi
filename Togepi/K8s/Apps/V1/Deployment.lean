@@ -1,0 +1,21 @@
+import Togepi.K8s.Core.V1.PodTemplate
+open Lean (Json ToJson toJson)
+
+namespace Togepi
+
+structure Deployment (L : Type) [Keys L] (ports : List String) (ns : Namespace) extends PodTemplate L ports ns where
+  replicas : Nat := 1
+  noClaimTemplates : spec.claimTemplateNames = [] := by
+    names_absent "volume claim templates can only be used in a StatefulSet"
+  singleReplicaClaims : spec.exclusiveClaims.filter (fun _ => 1 < replicas) = [] := by
+    names_absent "ReadWriteOnce claims can't be mounted by more than one replica"
+
+instance [Keys L] : Kind (Deployment L ports) := ⟨⟨"apps", "v1", "Deployment"⟩⟩
+instance [Keys L] : Workload (Deployment L ports) ports := ⟨(·.podSelector)⟩
+instance [Keys L] : ExclusiveClaims (Deployment L ports) :=
+  ⟨fun {ns} d => PersistentVolumeClaim.ids ns d.spec.exclusiveClaims⟩
+
+instance [Keys L] : ToJson (Deployment L ports ns) where
+  toJson d := Json.mkObj [("spec", Json.mkObj <| ("replicas", toJson d.replicas) :: d.fields)]
+
+end Togepi

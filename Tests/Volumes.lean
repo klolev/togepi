@@ -1,0 +1,159 @@
+import Tests.Fixtures
+open Lean Togepi Tests
+
+namespace Tests.Volumes
+
+def data (ns : Namespace) : Object PersistentVolumeClaim ns :=
+  { metadata := { name := "data" }, body := { storage := "10Gi", storageClassName := some "fast" } }
+
+def shared (ns : Namespace) : Object PersistentVolumeClaim ns :=
+  { metadata := { name := "shared" }, body := { storage := "1Gi", accessModes := [.readWriteMany] } }
+
+def single (ns : Namespace) (name := "single") :=
+  Object.of (Deployment StringMap []) ns
+  { metadata := { name := name }
+    body :=
+      { labels := { "app" := "single" }
+        spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (data ns) } } } } } }
+
+def many (ns : Namespace) (replicas : Nat) (name := "many") :=
+  Object.of (Deployment StringMap []) ns
+  { metadata := { name := name }
+    body :=
+      { replicas := replicas
+        labels := { "app" := "many" }
+        spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (shared ns) } } } } } }
+
+#guard (toJson (data "prod")).compress ==
+  "{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeClaim\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"data\",\"namespace\":\"prod\"},\"spec\":{\"accessModes\":[\"ReadWriteOnce\"],\"resources\":{\"requests\":{\"storage\":\"10Gi\"}},\"storageClassName\":\"fast\"}}"
+#guard (toJson (single "prod")).compress ==
+  "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"single\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"single\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"single\"}},\"spec\":{\"containers\":[{\"image\":\"worker\",\"name\":\"worker\",\"volumeMounts\":[{\"mountPath\":\"/data\",\"name\":\"pvc-data\"}]}],\"volumes\":[{\"name\":\"pvc-data\",\"persistentVolumeClaim\":{\"claimName\":\"data\"}}]}}}}"
+
+/--
+error: could not synthesize default value for field 'singleReplicaClaims' of 'Togepi.Deployment' using tactics
+---
+error: ReadWriteOnce claims can't be mounted by more than one replica: data
+-/
+#guard_msgs in
+example (ns : Namespace) :=
+  Object.of (Deployment StringMap []) ns
+  { metadata := { name := "many" }
+    body :=
+      { replicas := 3
+        labels := { "app" := "many" }
+        spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (data ns) } } } } } }
+
+/--
+error: could not synthesize default value for field 'singleReplicaClaims' of 'Togepi.Deployment' using tactics
+---
+error: ReadWriteOnce claims can't be mounted by more than one replica: can't be checked at compile time because some values aren't known
+-/
+#guard_msgs in
+example (ns : Namespace) (replicas : Nat) :=
+  Object.of (Deployment StringMap []) ns
+  { metadata := { name := "many" }
+    body :=
+      { replicas := replicas
+        labels := { "app" := "many" }
+        spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (data ns) } } } } } }
+
+/--
+error: could not synthesize default value for field 'singleReplicaClaims' of 'Togepi.Deployment' using tactics
+---
+error: ReadWriteOnce claims can't be mounted by more than one replica: can't be checked at compile time because some values aren't known
+-/
+#guard_msgs in
+example (ns : Namespace) (claim : Object PersistentVolumeClaim ns) :=
+  Object.of (Deployment StringMap []) ns
+  { metadata := { name := "generic" }
+    body :=
+      { replicas := 2
+        labels := { "app" := "generic" }
+        spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim claim } } } } } }
+
+/--
+error: could not synthesize default value for field 'noExclusiveClaims' of 'Togepi.DaemonSet' using tactics
+---
+error: a DaemonSet runs on every node, so it can't mount ReadWriteOnce claims: data
+-/
+#guard_msgs in
+example (ns : Namespace) :=
+  Object.of (DaemonSet StringMap []) ns
+  { metadata := { name := "agent" }
+    body :=
+      { labels := { "app" := "agent" }
+        spec := { containers := { "agent" := { image := "agent", volumeMounts := { "/data" := Volume.claim (data ns) } } } } } }
+
+def db (ns : Namespace) :=
+  Object.of (StatefulSet StringMap []) ns
+  { metadata := { name := "db" }
+    body :=
+      { replicas := 3
+        serviceName := "db"
+        labels := { "app" := "db" }
+        volumeClaimTemplates := { "pgdata" := { storage := "20Gi" } }
+        spec := { containers := {
+          "postgres" := {
+            image := "postgres"
+            volumeMounts := { "/var/lib/postgresql" := Volume.claimTemplate "pgdata", "/tmp" := Volume.emptyDir "scratch" } } } } } }
+
+#guard (toJson (db "prod")).compress ==
+  "{\"apiVersion\":\"apps/v1\",\"kind\":\"StatefulSet\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"db\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":3,\"selector\":{\"matchLabels\":{\"app\":\"db\"}},\"serviceName\":\"db\",\"template\":{\"metadata\":{\"labels\":{\"app\":\"db\"}},\"spec\":{\"containers\":[{\"image\":\"postgres\",\"name\":\"postgres\",\"volumeMounts\":[{\"mountPath\":\"/var/lib/postgresql\",\"name\":\"pgdata\"},{\"mountPath\":\"/tmp\",\"name\":\"tmp-scratch\"}]}],\"volumes\":[{\"emptyDir\":{},\"name\":\"tmp-scratch\"}]}},\"volumeClaimTemplates\":[{\"metadata\":{\"name\":\"pgdata\"},\"spec\":{\"accessModes\":[\"ReadWriteOnce\"],\"resources\":{\"requests\":{\"storage\":\"20Gi\"}}}}]}}"
+
+/--
+error: could not synthesize default value for field 'declaredClaimTemplates' of 'Togepi.StatefulSet' using tactics
+---
+error: volume claim templates not declared on the StatefulSet: pgdata
+-/
+#guard_msgs in
+example (ns : Namespace) :=
+  Object.of (StatefulSet StringMap []) ns
+  { metadata := { name := "db" }
+    body :=
+      { serviceName := "db"
+        labels := { "app" := "db" }
+        spec := { containers := { "postgres" := { image := "postgres", volumeMounts := { "/data" := Volume.claimTemplate "pgdata" } } } } } }
+
+/--
+error: could not synthesize default value for field 'noClaimTemplates' of 'Togepi.Deployment' using tactics
+---
+error: volume claim templates can only be used in a StatefulSet: pgdata
+-/
+#guard_msgs in
+example (ns : Namespace) :=
+  Object.of (Deployment StringMap []) ns
+  { metadata := { name := "web" }
+    body :=
+      { labels := { "app" := "web" }
+        spec := { containers := { "web" := { image := "nginx", volumeMounts := { "/data" := Volume.claimTemplate "pgdata" } } } } } }
+
+def sharedFiles (ns : Namespace) : PodSpec [] ns :=
+  let files := Volume.configMap (config "web" ns).ref
+  { containers := {
+      "web" := { image := "nginx", volumeMounts := { "/a" := files, "/b" := files.at "x" } },
+      "sidecar" := { image := "busybox", volumeMounts := { "/c" := files.asReadOnly, "/d" := Volume.emptyDir "files" } } } }
+
+#guard (toJson (sharedFiles "prod")).compress ==
+  "{\"containers\":[{\"image\":\"nginx\",\"name\":\"web\",\"volumeMounts\":[{\"mountPath\":\"/a\",\"name\":\"cm-web-config\"},{\"mountPath\":\"/b\",\"name\":\"cm-web-config\",\"subPath\":\"x\"}]},{\"image\":\"busybox\",\"name\":\"sidecar\",\"volumeMounts\":[{\"mountPath\":\"/c\",\"name\":\"cm-web-config\",\"readOnly\":true},{\"mountPath\":\"/d\",\"name\":\"tmp-files\"}]}],\"volumes\":[{\"configMap\":{\"name\":\"web-config\"},\"name\":\"cm-web-config\"},{\"emptyDir\":{},\"name\":\"tmp-files\"}]}"
+
+/--
+error: could not synthesize default value for parameter 'unique' using tactics
+---
+error: duplicate keys: /a
+-/
+#guard_msgs in
+example (ns : Namespace) : Container ns :=
+  { image := "nginx", volumeMounts := { "/a" := Volume.emptyDir "x", "/a" := Volume.emptyDir "y" } }
+
+/--
+error: could not synthesize default value for field 'valid' of 'Togepi.Manifest' using tactics
+---
+error: invalid bundle:
+ReadWriteOnce claim PersistentVolumeClaim prod/data is mounted by more than one workload: Deployment prod/single, Deployment prod/other
+-/
+#guard_msgs in
+example : Manifest := { bundle := ⟨[data "prod", single "prod", single "prod" "other"]⟩ }
+
+example : Manifest := { bundle := ⟨[shared "prod", many "prod" 2, many "prod" 2 "more"]⟩ }
+
+end Tests.Volumes
