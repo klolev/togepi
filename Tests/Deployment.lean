@@ -22,9 +22,9 @@ def service (ns : Namespace) : Object Service ns :=
 example (ns : Namespace) : Object (Deployment AppLabels ["http", "metrics"]) ns := web ns
 
 #guard (toJson (web "prod")).compress ==
-  "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":3,\"selector\":{\"matchLabels\":{\"app.kubernetes.io/name\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app.kubernetes.io/name\":\"web\",\"tier\":\"frontend\"}},\"spec\":{\"containers\":[{\"image\":\"nginx\",\"name\":\"web\",\"ports\":[{\"containerPort\":80,\"name\":\"http\"}]},{\"image\":\"exporter\",\"name\":\"exporter\",\"ports\":[{\"containerPort\":9090,\"name\":\"metrics\"}]}]}}}}"
+  "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":3,\"selector\":{\"matchLabels\":{\"app.kubernetes.io/name\":\"web\"}},\"template\":{\"metadata\":{\"labels\":{\"app.kubernetes.io/name\":\"web\",\"tier\":\"frontend\"}},\"spec\":{\"containers\":[{\"image\":\"nginx\",\"name\":\"web\",\"ports\":[{\"containerPort\":80,\"name\":\"http\"}]},{\"image\":\"exporter\",\"name\":\"exporter\",\"ports\":[{\"containerPort\":9090,\"name\":\"metrics\"}]}]}}}}"
 #guard (toJson (service "prod")).compress ==
-  "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"ports\":[{\"name\":\"http\",\"port\":80,\"targetPort\":\"http\"},{\"name\":\"metrics\",\"port\":9100,\"targetPort\":\"metrics\"}],\"selector\":{\"app.kubernetes.io/name\":\"web\"}}}"
+  "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"ports\":[{\"name\":\"http\",\"port\":80,\"targetPort\":\"http\"},{\"name\":\"metrics\",\"port\":9100,\"targetPort\":\"metrics\"}],\"selector\":{\"app.kubernetes.io/name\":\"web\"}}}"
 
 def allLabels : Object (Deployment AppLabels []) "prod" :=
   { metadata := { name := "all" }, body := { labels := { app := "web", tier := "x" }, spec := { containers := {} } } }

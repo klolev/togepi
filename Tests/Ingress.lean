@@ -14,9 +14,9 @@ def ingress (ns : Namespace) : Object Ingress ns :=
         tls := [{ hosts := ["db.example.com"], secret := (tls ns).ref }] } }
 
 #guard (toJson (ingress "prod")).compress ==
-  "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"db\",\"namespace\":\"prod\"},\"spec\":{\"ingressClassName\":\"nginx\",\"rules\":[{\"host\":\"db.example.com\",\"http\":{\"paths\":[{\"backend\":{\"service\":{\"name\":\"db\",\"port\":{\"name\":\"postgres\"}}},\"path\":\"/\",\"pathType\":\"Prefix\"}]}}],\"tls\":[{\"hosts\":[\"db.example.com\"],\"secretName\":\"db-tls\"}]}}"
+  "{\"apiVersion\":\"networking.k8s.io/v1\",\"kind\":\"Ingress\",\"metadata\":{\"name\":\"db\",\"namespace\":\"prod\"},\"spec\":{\"ingressClassName\":\"nginx\",\"rules\":[{\"host\":\"db.example.com\",\"http\":{\"paths\":[{\"backend\":{\"service\":{\"name\":\"db\",\"port\":{\"name\":\"postgres\"}}},\"path\":\"/\",\"pathType\":\"Prefix\"}]}}],\"tls\":[{\"hosts\":[\"db.example.com\"],\"secretName\":\"db-tls\"}]}}"
 #guard (toJson (tls "prod")).compress ==
-  "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"db-tls\",\"namespace\":\"prod\"},\"stringData\":{\"tls.crt\":\"CERT\",\"tls.key\":\"KEY\"},\"type\":\"kubernetes.io/tls\"}"
+  "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"metadata\":{\"name\":\"db-tls\",\"namespace\":\"prod\"},\"stringData\":{\"tls.crt\":\"CERT\",\"tls.key\":\"KEY\"},\"type\":\"kubernetes.io/tls\"}"
 
 /--
 error: could not synthesize default value for parameter 'exposed' using tactics

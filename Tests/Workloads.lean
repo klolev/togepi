@@ -27,13 +27,13 @@ def agentService (ns : Namespace) : Object Service ns :=
   { metadata := { name := "agent" }, body := { selector := (agent ns).selector, ports := [{ target := "metrics" }] } }
 
 #guard (toJson (db "prod")).compress ==
-  "{\"apiVersion\":\"apps/v1\",\"kind\":\"StatefulSet\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"db\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":3,\"selector\":{\"matchLabels\":{\"app.kubernetes.io/name\":\"db\"}},\"serviceName\":\"db\",\"template\":{\"metadata\":{\"labels\":{\"app.kubernetes.io/name\":\"db\",\"tier\":\"data\"}},\"spec\":{\"containers\":[{\"image\":\"postgres\",\"name\":\"postgres\",\"ports\":[{\"containerPort\":5432,\"name\":\"postgres\"}]}]}}}}"
+  "{\"apiVersion\":\"apps/v1\",\"kind\":\"StatefulSet\",\"metadata\":{\"name\":\"db\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":3,\"selector\":{\"matchLabels\":{\"app.kubernetes.io/name\":\"db\"}},\"serviceName\":\"db\",\"template\":{\"metadata\":{\"labels\":{\"app.kubernetes.io/name\":\"db\",\"tier\":\"data\"}},\"spec\":{\"containers\":[{\"image\":\"postgres\",\"name\":\"postgres\",\"ports\":[{\"containerPort\":5432,\"name\":\"postgres\"}]}]}}}}"
 #guard (toJson (dbService "prod")).compress ==
-  "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"db\",\"namespace\":\"prod\"},\"spec\":{\"ports\":[{\"name\":\"postgres\",\"port\":5432,\"targetPort\":\"postgres\"}],\"selector\":{\"app.kubernetes.io/name\":\"db\"}}}"
+  "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"db\",\"namespace\":\"prod\"},\"spec\":{\"ports\":[{\"name\":\"postgres\",\"port\":5432,\"targetPort\":\"postgres\"}],\"selector\":{\"app.kubernetes.io/name\":\"db\"}}}"
 #guard (toJson (agent "prod")).compress ==
-  "{\"apiVersion\":\"apps/v1\",\"kind\":\"DaemonSet\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"agent\",\"namespace\":\"prod\"},\"spec\":{\"selector\":{\"matchLabels\":{\"app.kubernetes.io/name\":\"agent\",\"tier\":\"infra\"}},\"template\":{\"metadata\":{\"labels\":{\"app.kubernetes.io/name\":\"agent\",\"tier\":\"infra\"}},\"spec\":{\"containers\":[{\"image\":\"agent\",\"name\":\"agent\",\"ports\":[{\"containerPort\":9100,\"name\":\"metrics\"}]}]}}}}"
+  "{\"apiVersion\":\"apps/v1\",\"kind\":\"DaemonSet\",\"metadata\":{\"name\":\"agent\",\"namespace\":\"prod\"},\"spec\":{\"selector\":{\"matchLabels\":{\"app.kubernetes.io/name\":\"agent\",\"tier\":\"infra\"}},\"template\":{\"metadata\":{\"labels\":{\"app.kubernetes.io/name\":\"agent\",\"tier\":\"infra\"}},\"spec\":{\"containers\":[{\"image\":\"agent\",\"name\":\"agent\",\"ports\":[{\"containerPort\":9100,\"name\":\"metrics\"}]}]}}}}"
 #guard (toJson (agentService "prod")).compress ==
-  "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"agent\",\"namespace\":\"prod\"},\"spec\":{\"ports\":[{\"name\":\"metrics\",\"port\":9100,\"targetPort\":\"metrics\"}],\"selector\":{\"app.kubernetes.io/name\":\"agent\",\"tier\":\"infra\"}}}"
+  "{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"agent\",\"namespace\":\"prod\"},\"spec\":{\"ports\":[{\"name\":\"metrics\",\"port\":9100,\"targetPort\":\"metrics\"}],\"selector\":{\"app.kubernetes.io/name\":\"agent\",\"tier\":\"infra\"}}}"
 
 /--
 error: could not synthesize default value for field 'exposed' of 'Togepi.ServicePort' using tactics

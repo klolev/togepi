@@ -15,11 +15,10 @@ structure Metadata (l a : Type) where
   annotations : a := by exact {}
 
 def Metadata.toJson [Keys l] [Keys a] (m : Metadata l a) (ns : Option Namespace) : Json :=
-  Json.mkObj <|
-    [("name", Lean.toJson m.name)]
-    ++ (ns.map fun ns => ("namespace", Lean.toJson ns)).toList
-    ++ [ ("labels",      Lean.toJson (Keys.toStringMap m.labels))
-       , ("annotations", Lean.toJson (Keys.toStringMap m.annotations)) ]
+  compactObject
+    [ ("name", Lean.toJson m.name), ("namespace", Lean.toJson ns)
+    , ("labels", (Keys.toStringMap m.labels).toJsonWith Lean.toJson)
+    , ("annotations", (Keys.toStringMap m.annotations).toJsonWith Lean.toJson) ]
 
 structure Object {N : Type} (α : N → Type) (ns : N) (l : Type := StringMap) (a : Type := StringMap) where
   metadata : Metadata l a

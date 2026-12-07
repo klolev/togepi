@@ -27,17 +27,17 @@ def web (ns : Namespace) : Object (Pod ["http", "metrics"]) ns :=
             volumeMounts := { "/config" := files } } } } } }
 
 #guard (toJson (web "prod")).compress ==
-  "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"containers\":[{\"env\":[{\"name\":\"MODE\",\"value\":\"prod\"},{\"name\":\"PASSWORD\",\"valueFrom\":{\"secretKeyRef\":{\"key\":\"password\",\"name\":\"creds\"}}}],\"image\":\"nginx\",\"name\":\"web\",\"ports\":[{\"containerPort\":80,\"name\":\"http\"}],\"volumeMounts\":[{\"mountPath\":\"/etc/web\",\"name\":\"cm-web-config\",\"readOnly\":true}]},{\"args\":[\"sleep\",\"infinity\"],\"image\":\"busybox\",\"name\":\"sidecar\",\"ports\":[{\"containerPort\":9090,\"name\":\"metrics\"}],\"volumeMounts\":[{\"mountPath\":\"/config\",\"name\":\"cm-web-config\"}]}],\"serviceAccountName\":\"web\",\"volumes\":[{\"configMap\":{\"name\":\"web-config\"},\"name\":\"cm-web-config\"}]}}"
+  "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"containers\":[{\"env\":[{\"name\":\"MODE\",\"value\":\"prod\"},{\"name\":\"PASSWORD\",\"valueFrom\":{\"secretKeyRef\":{\"key\":\"password\",\"name\":\"creds\"}}}],\"image\":\"nginx\",\"name\":\"web\",\"ports\":[{\"containerPort\":80,\"name\":\"http\"}],\"volumeMounts\":[{\"mountPath\":\"/etc/web\",\"name\":\"cm-web-config\",\"readOnly\":true}]},{\"args\":[\"sleep\",\"infinity\"],\"image\":\"busybox\",\"name\":\"sidecar\",\"ports\":[{\"containerPort\":9090,\"name\":\"metrics\"}],\"volumeMounts\":[{\"mountPath\":\"/config\",\"name\":\"cm-web-config\"}]}],\"serviceAccountName\":\"web\",\"volumes\":[{\"configMap\":{\"name\":\"web-config\"},\"name\":\"cm-web-config\"}]}}"
 
 def binding (ns : Namespace) : Object RoleBinding ns :=
   { metadata := { name := "read" }, body := { role := role.ref, subjects := [⟨"ops", (account "ops").ref⟩] } }
 
 #guard (toJson (binding "prod")).compress ==
-  "{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"RoleBinding\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"read\",\"namespace\":\"prod\"},\"roleRef\":{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"ClusterRole\",\"name\":\"reader\"},\"subjects\":[{\"kind\":\"ServiceAccount\",\"name\":\"web\",\"namespace\":\"ops\"}]}"
+  "{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"RoleBinding\",\"metadata\":{\"name\":\"read\",\"namespace\":\"prod\"},\"roleRef\":{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"ClusterRole\",\"name\":\"reader\"},\"subjects\":[{\"kind\":\"ServiceAccount\",\"name\":\"web\",\"namespace\":\"ops\"}]}"
 #guard (toJson role).compress ==
-  "{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"ClusterRole\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"reader\"},\"rules\":[{\"apiGroups\":[\"\"],\"resources\":[\"pods\"],\"verbs\":[\"get\"]}]}"
+  "{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"ClusterRole\",\"metadata\":{\"name\":\"reader\"},\"rules\":[{\"apiGroups\":[\"\"],\"resources\":[\"pods\"],\"verbs\":[\"get\"]}]}"
 #guard (toJson (pod "web" (config "web" "prod"))).compress ==
-  "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"containers\":[{\"env\":[{\"name\":\"LOG_LEVEL\",\"valueFrom\":{\"configMapKeyRef\":{\"key\":\"LOG_LEVEL\",\"name\":\"web-config\"}}}],\"image\":\"nginx\",\"name\":\"web\"}]}}"
+  "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"containers\":[{\"env\":[{\"name\":\"LOG_LEVEL\",\"valueFrom\":{\"configMapKeyRef\":{\"key\":\"LOG_LEVEL\",\"name\":\"web-config\"}}}],\"image\":\"nginx\",\"name\":\"web\"}]}}"
 
 /--
 error: Application type mismatch: The argument

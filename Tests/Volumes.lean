@@ -25,9 +25,9 @@ def many (ns : Namespace) (replicas : Nat) (name := "many") :=
         spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (shared ns) } } } } } }
 
 #guard (toJson (data "prod")).compress ==
-  "{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeClaim\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"data\",\"namespace\":\"prod\"},\"spec\":{\"accessModes\":[\"ReadWriteOnce\"],\"resources\":{\"requests\":{\"storage\":\"10Gi\"}},\"storageClassName\":\"fast\"}}"
+  "{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeClaim\",\"metadata\":{\"name\":\"data\",\"namespace\":\"prod\"},\"spec\":{\"accessModes\":[\"ReadWriteOnce\"],\"resources\":{\"requests\":{\"storage\":\"10Gi\"}},\"storageClassName\":\"fast\"}}"
 #guard (toJson (single "prod")).compress ==
-  "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"single\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"single\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"single\"}},\"spec\":{\"containers\":[{\"image\":\"worker\",\"name\":\"worker\",\"volumeMounts\":[{\"mountPath\":\"/data\",\"name\":\"pvc-data\"}]}],\"volumes\":[{\"name\":\"pvc-data\",\"persistentVolumeClaim\":{\"claimName\":\"data\"}}]}}}}"
+  "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"single\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"single\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"single\"}},\"spec\":{\"containers\":[{\"image\":\"worker\",\"name\":\"worker\",\"volumeMounts\":[{\"mountPath\":\"/data\",\"name\":\"pvc-data\"}]}],\"volumes\":[{\"name\":\"pvc-data\",\"persistentVolumeClaim\":{\"claimName\":\"data\"}}]}}}}"
 
 /--
 error: could not synthesize default value for field 'singleReplicaClaims' of 'Togepi.Deployment' using tactics
@@ -98,7 +98,7 @@ def db (ns : Namespace) :=
             volumeMounts := { "/var/lib/postgresql" := Volume.claimTemplate "pgdata", "/tmp" := Volume.emptyDir "scratch" } } } } } }
 
 #guard (toJson (db "prod")).compress ==
-  "{\"apiVersion\":\"apps/v1\",\"kind\":\"StatefulSet\",\"metadata\":{\"annotations\":{},\"labels\":{},\"name\":\"db\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":3,\"selector\":{\"matchLabels\":{\"app\":\"db\"}},\"serviceName\":\"db\",\"template\":{\"metadata\":{\"labels\":{\"app\":\"db\"}},\"spec\":{\"containers\":[{\"image\":\"postgres\",\"name\":\"postgres\",\"volumeMounts\":[{\"mountPath\":\"/var/lib/postgresql\",\"name\":\"pgdata\"},{\"mountPath\":\"/tmp\",\"name\":\"tmp-scratch\"}]}],\"volumes\":[{\"emptyDir\":{},\"name\":\"tmp-scratch\"}]}},\"volumeClaimTemplates\":[{\"metadata\":{\"name\":\"pgdata\"},\"spec\":{\"accessModes\":[\"ReadWriteOnce\"],\"resources\":{\"requests\":{\"storage\":\"20Gi\"}}}}]}}"
+  "{\"apiVersion\":\"apps/v1\",\"kind\":\"StatefulSet\",\"metadata\":{\"name\":\"db\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":3,\"selector\":{\"matchLabels\":{\"app\":\"db\"}},\"serviceName\":\"db\",\"template\":{\"metadata\":{\"labels\":{\"app\":\"db\"}},\"spec\":{\"containers\":[{\"image\":\"postgres\",\"name\":\"postgres\",\"volumeMounts\":[{\"mountPath\":\"/var/lib/postgresql\",\"name\":\"pgdata\"},{\"mountPath\":\"/tmp\",\"name\":\"tmp-scratch\"}]}],\"volumes\":[{\"emptyDir\":{},\"name\":\"tmp-scratch\"}]}},\"volumeClaimTemplates\":[{\"metadata\":{\"name\":\"pgdata\"},\"spec\":{\"accessModes\":[\"ReadWriteOnce\"],\"resources\":{\"requests\":{\"storage\":\"20Gi\"}}}}]}}"
 
 /--
 error: could not synthesize default value for field 'declaredClaimTemplates' of 'Togepi.StatefulSet' using tactics

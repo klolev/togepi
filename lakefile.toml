@@ -12,6 +12,7 @@ name = "Tests"
 [[lean_exe]]
 name = "togepi"
 root = "Main"
+supportInterpreter = true
 
 [[require]]
 name = "«lean4-base64»"

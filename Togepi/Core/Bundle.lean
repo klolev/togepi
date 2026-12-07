@@ -1,4 +1,5 @@
 import Togepi.Core.Object
+import Togepi.Core.Yaml
 open Lean (Json ToJson toJson)
 
 namespace Togepi
@@ -60,5 +61,7 @@ structure Manifest where
 
 instance : ToJson Manifest where
   toJson m := toJson m.bundle
+
+def Manifest.toYaml (m : Manifest) : String := Json.toYamlDocuments (m.bundle.objects.map (·.json))
 
 end Togepi
