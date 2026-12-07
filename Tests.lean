@@ -10,3 +10,6 @@ import Tests.Rbac
 import Tests.Volumes
 import Tests.Yaml
 import Tests.YamlParse
+import Tests.Dependencies
+import Tests.Semver
+import Tests.Resolve

@@ -33,4 +33,8 @@ def samples : List Json := [json% {
 #guard samples.all fun j => parsed j.toYaml == [j.compress]
 #guard parsed (Json.toYamlDocuments samples) == samples.map (·.compress)
 
+
+
+#guard ((Yaml.parse "version: 1.20\nflag: yes\nn: 8080\nq: '1.20'\nnothing: ~\n" (plainAsText := true)).toOption.getD []).map (·.compress) ==
+  [(json% {"version": "1.20", "flag": "yes", "n": "8080", "q": "1.20", "nothing": null}).compress]
 end Tests.YamlParse

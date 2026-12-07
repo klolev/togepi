@@ -64,7 +64,8 @@ def tagName (tag : String) : String :=
   else if tag.startsWith "!!" then (tag.drop 2).toString
   else tag
 
-def scalarValue (s : Scalar) : Json :=
+def scalarValue (plainAsText : Bool) (s : Scalar) : Json :=
+  if plainAsText && s.tag.isNone && s.style == .plain && !["", "~", "null", "Null", "NULL"].contains s.content then .str s.content else
   match s.tag.map tagName with
   | some "str" => .str s.content
   | some "null" => .null
@@ -77,19 +78,19 @@ def scalarValue (s : Scalar) : Json :=
     else if ["false", "False", "FALSE", "no", "No", "NO", "n", "N", "off", "Off", "OFF"].contains s.content then .bool false
     else (number? s.content).getD (.str s.content)
 
-partial def toJson : YamlValue → Except String Json
-  | .scalar s => pure (scalarValue s)
-  | .sequence _ items .. => return .arr (← items.mapM toJson)
+partial def toJson (plainAsText : Bool) : YamlValue → Except String Json
+  | .scalar s => pure (scalarValue plainAsText s)
+  | .sequence _ items .. => return .arr (← items.mapM (toJson plainAsText))
   | .mapping _ pairs .. => do
     let fields ← pairs.toList.mapM fun (key, value) => do
       let .scalar key := key | throw "mapping keys must be scalars"
-      return (key.content, ← toJson value)
+      return (key.content, ← toJson plainAsText value)
     return Json.mkObj fields
   | .alias name => throw s!"unresolved alias *{name}"
 
-def parse (input : String) : Except String (List Json) := do
+def parse (input : String) (plainAsText := false) : Except String (List Json) := do
   let documents ← (L4YAML.TokenParser.parseYaml input).mapError toString
-  let values ← documents.toList.mapM (toJson ·.value)
+  let values ← documents.toList.mapM (toJson plainAsText ·.value)
   return values.filter (· != .null)
 
 end Togepi.Yaml

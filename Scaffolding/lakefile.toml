@@ -8,3 +8,4 @@ path = ".."
 
 [[lean_lib]]
 name = "Scaffold"
+globs = ["Scaffold.*"]

@@ -1,0 +1,38 @@
+import Togepi.Resolve
+open Lean Togepi
+
+namespace Tests.Resolve
+
+def index : Json := ((Yaml.parse r#"apiVersion: v1
+entries:
+  cilium:
+  - version: 1.20.5
+    appVersion: 1.20.5
+    urls: [cilium-1.20.5.tgz]
+    digest: abc
+  - version: 1.20.0-rc.1
+    urls: [https://mirror.example.com/cilium-1.20.0-rc.1.tgz]
+  - version: "1.9"
+    appVersion: 1.10
+    urls: []
+"# (plainAsText := true)).toOption.getD []).headD .null
+
+def versions := (chartVersions "https://helm.cilium.io" "cilium" index).toOption.getD []
+
+#guard versions.map (fun v => (v.version, v.appVersion, v.url, v.digest)) ==
+  [("1.20.5", "1.20.5", "https://helm.cilium.io/cilium-1.20.5.tgz", some "abc"),
+   ("1.20.0-rc.1", "1.20.0-rc.1", "https://mirror.example.com/cilium-1.20.0-rc.1.tgz", none)]
+
+#guard (chartVersions "https://helm.cilium.io/" "hubble" index).toOption.isNone
+#guard absoluteUrl "https://charts.example.com/stable/" "x-1.0.0.tgz" == "https://charts.example.com/stable/x-1.0.0.tgz"
+
+/-- error: cilium: no version matches ~3 -/
+#guard_msgs in
+#eval do
+  let some requirement := Requirement.parse? "~3" | return ""
+  choose "cilium" "~3" requirement (versions.map ChartVersion.version)
+
+#guard lockfileYaml [("cilium", ⟨"~1.20", ⟨"1.20.5", "1.20.5"⟩, [⟨"https://helm.cilium.io/cilium-1.20.5.tgz", "abc"⟩]⟩)] ==
+  "dependencies:\n  cilium:\n    appVersion: \"1.20.5\"\n    artifacts:\n      - sha256: abc\n        url: https://helm.cilium.io/cilium-1.20.5.tgz\n    requested: ~1.20\n    version: \"1.20.5\"\n"
+
+end Tests.Resolve

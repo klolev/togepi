@@ -1,8 +1,9 @@
 import Togepi
+import Togepi.Resolve
 open Lean Togepi
 
 def usage : String :=
-  "usage:\n  togepi init <name>         create a new project in ./<name>\n  togepi export <manifest>   print a built Manifest as YAML, e.g. togepi export MyInfra.prod"
+  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock, e.g. togepi update MyInfra.dependencies\n  togepi export <manifest>        print a built Manifest as YAML, e.g. togepi export MyInfra.prod"
 
 def libraryName (project : String) : String :=
   String.join <| (project.splitOn "-").map fun part => part.capitalize
@@ -39,33 +40,46 @@ def initProject (project : String) : IO UInt32 := do
   IO.println s!"created {project}\n  cd {project} && lake build && lake exe togepi export {library}.prod"
   return 0
 
-def findModule (decl : Name) : IO (Option Name) := do
-  let mut module := decl.getPrefix
-  while !module.isAnonymous do
-    if ← (try (← findOLean module).pathExists catch _ => pure false) then return some module
-    module := module.getPrefix
-  return none
+def projectModules : IO (Array Name) := do
+  let root : System.FilePath := ".lake" / "build" / "lib" / "lean"
+  unless ← root.pathExists do return #[]
+  let files ← root.walkDir
+  return files.filterMap fun file =>
+    if file.extension != some "olean" then none else
+    let relative := (file.withExtension "").toString.drop (root.toString.length + 1)
+    some <| (relative.toString.splitOn "/").foldl Name.str .anonymous
 
-unsafe def loadManifest (decl : Name) : IO Manifest := do
+unsafe def load (α : Type) (typeName : Name) (decl : Name) : IO α := do
   initSearchPath (← findSysroot)
-  let some module ← findModule decl
-    | throw <| .userError s!"no built module contains {decl}; run `lake build` first"
+  let modules ← projectModules
+  if modules.isEmpty then throw <| .userError "no built modules in this project; run `lake build` first"
   enableInitializersExecution
-  let env ← importModules #[{ module }] {} (loadExts := true)
-  let some info := env.find? decl | throw <| .userError s!"{decl} not found in {module}"
-  unless info.type == .const ``Manifest [] do
-    throw <| .userError s!"{decl} is a {info.type}, not a Manifest"
-  IO.ofExcept <| env.evalConst Manifest {} decl
+  let env ← importModules (modules.map ({ module := · })) {} (loadExts := true)
+  let some info := env.find? decl | throw <| .userError s!"{decl} not found in this project's built modules"
+  unless info.type == .const typeName [] do
+    throw <| .userError s!"{decl} is a {info.type}, not a {typeName.getString!}"
+  IO.ofExcept <| env.evalConst α {} decl
 
-unsafe def exportManifest (name : String) : IO UInt32 := do
+unsafe def reporting (action : IO Unit) : IO UInt32 := do
   try
-    IO.print (← loadManifest name.toName).toYaml
+    action
     return 0
   catch e =>
     IO.eprintln s!"togepi: {e}"
     return 1
 
+unsafe def exportManifest (name : String) : IO UInt32 := reporting do
+  IO.print (← load Manifest ``Manifest name.toName).toYaml
+
+unsafe def update (name : String) : IO UInt32 := reporting do
+  let dependencies ← load Dependencies ``Dependencies name.toName
+  let locked ← resolveAll dependencies (".lake" / "togepi" / "artifacts")
+  IO.FS.writeFile "togepi.lock" (lockfileYaml locked)
+  for (name, l) in locked do
+    IO.println s!"{name} {l.requested} → {l.resolved.version} ({l.artifacts.length} files)"
+
 unsafe def main : List String → IO UInt32
   | ["init", project] => initProject project
+  | ["update", name] => update name
   | ["export", name] => exportManifest name
   | _ => do IO.eprintln usage; return 1

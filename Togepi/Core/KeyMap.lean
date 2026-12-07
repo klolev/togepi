@@ -55,6 +55,10 @@ elab_rules (kind := keyMapLiteral) : term <= expectedType
 
 def KeyMap.keys (m : KeyMap β) : List String := m.entries.map (·.1)
 
+def KeyMap.append (first second : KeyMap β)
+    (unique : ((first.entries ++ second.entries).map (·.1)).Nodup := by unique_keys) : KeyMap β :=
+  ⟨first.entries ++ second.entries, unique⟩
+
 theorem KeyMap.keys_filterMap_sublist (entries : List (String × β)) (f : β → Option γ) :
     ((entries.filterMap fun (k, v) => (f v).map (k, ·)).map (·.1)).Sublist (entries.map (·.1)) := by
   induction entries with
