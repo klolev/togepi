@@ -35,8 +35,25 @@ def namespaced (ns : Namespace) (body : Namespaced Unit) : Builder Unit := do
   unless Namespace.builtin.contains ns do Builder.emit [Namespace.object ns]
   body ns
 
-def Manifest.of (builder : Builder Unit) (valid : Bundle.Valid builder.bundle.objects := by valid_bundle) :
+structure Fleet (α : Type) where
+  builder : Builder α
+
+instance : Monad Fleet where
+  pure value := ⟨pure value⟩
+  bind fleet next := ⟨fleet.builder >>= (next · |>.builder)⟩
+
+instance : Coe (Builder Unit) (Fleet Unit) := ⟨Fleet.mk⟩
+
+instance : Coe Bundle (Fleet Unit) := ⟨(⟨Builder.emit ·.objects⟩)⟩
+
+instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] :
+    CoeOut (Object (N := N) α ns l a) (Fleet Unit) := ⟨(⟨Builder.emit [·]⟩)⟩
+
+def kubeconfig (cluster : Kubeconfig) (body : Builder Unit) : Fleet Unit :=
+  ⟨Builder.emit (body.bundle.objects.map ({ · with cluster := some cluster }))⟩
+
+def Manifest.of (fleet : Fleet Unit) (valid : Bundle.Valid fleet.builder.bundle.objects := by valid_bundle) :
     Manifest :=
-  ⟨builder.bundle, valid⟩
+  ⟨fleet.builder.bundle, valid⟩
 
 end Togepi

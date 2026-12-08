@@ -14,12 +14,23 @@ class ExclusiveClaims {N : Type} (α : N → Type) where
 
 instance (priority := low) {α : N → Type} : ExclusiveClaims α := ⟨fun _ => []⟩
 
+structure Kubeconfig where
+  context : Option String := none
+  path : Option String := none
+  deriving DecidableEq, Repr
+
+instance : Coe String Kubeconfig := ⟨fun context => { context }⟩
+
+instance : ToString Kubeconfig where
+  toString k := k.context.getD "current context" ++ (k.path.map (s!" of {·}")).getD ""
+
 structure AnyObject where
   id : ObjectId
   json : Json
   exclusiveClaims : List ObjectId := []
   declaredIn : Option Namespace := none
   recreateOnChange : Bool := false
+  cluster : Option Kubeconfig := none
 
 instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] :
     CoeOut (Object (N := N) α ns l a) AnyObject :=
@@ -27,38 +38,59 @@ instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims
     { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body
       recreateOnChange := o.metadata.recreateOnChange }⟩
 
-def Bundle.declaredNamespaces (objects : List AnyObject) : List Namespace :=
-  (objects.filter (·.id.isNamespace)).map (·.id.name)
+def AnyObject.key (o : AnyObject) : Option Kubeconfig × ObjectId := (o.cluster, o.id)
 
-def Bundle.undeclaredNamespaces (objects : List AnyObject) : List Namespace :=
-  let declared := Namespace.builtin ++ Bundle.declaredNamespaces objects
-  ((objects.filterMap (·.id.ns)).filter (!declared.contains ·)).eraseDups
+def AnyObject.claimKeys (o : AnyObject) : List (Option Kubeconfig × ObjectId) := o.exclusiveClaims.map (o.cluster, ·)
 
 def AnyObject.misplaced (o : AnyObject) : Bool := o.declaredIn.isSome && o.declaredIn != o.id.ns
 
+def Bundle.clusters (objects : List AnyObject) : List (Option Kubeconfig) := (objects.map (·.cluster)).eraseDups
+
+def Bundle.declaredNamespaces (objects : List AnyObject) : List Namespace :=
+  (objects.filter (·.id.isNamespace)).map (·.id.name)
+
+def Bundle.undeclaredNamespaces (objects : List AnyObject) : List (Option Kubeconfig × Namespace) :=
+  (Bundle.clusters objects).flatMap fun cluster =>
+    let members := objects.filter (·.cluster == cluster)
+    let declared := Namespace.builtin ++ Bundle.declaredNamespaces members
+    ((members.filterMap (·.id.ns)).filter (!declared.contains ·)).eraseDups.map (cluster, ·)
+
+def Bundle.unclustered (objects : List AnyObject) : List AnyObject :=
+  if objects.any (·.cluster.isSome) then objects.filter (·.cluster.isNone) else []
+
 def Bundle.Valid (objects : List AnyObject) : Prop :=
-  (objects.map (·.id)).Nodup ∧ (objects.flatMap (·.exclusiveClaims)).Nodup
+  (objects.map (·.key)).Nodup ∧ (objects.flatMap (·.claimKeys)).Nodup
     ∧ Bundle.undeclaredNamespaces objects = []
     ∧ (Bundle.declaredNamespaces objects).filter Namespace.builtin.contains = []
     ∧ objects.any (·.misplaced) = false
+    ∧ (Bundle.unclustered objects).isEmpty = true
 
 instance : Decidable (Bundle.Valid objects) := by unfold Bundle.Valid; infer_instance
 
+def clusterSuffix : Option Kubeconfig → String
+  | none => ""
+  | some cluster => s!" in {cluster}"
+
 def Bundle.problems (objects : List AnyObject) : List String :=
-  let ids := objects.map (·.id)
-  let claims := objects.flatMap (·.exclusiveClaims)
-  let claimProblems := (claims.filter fun c => claims.count c > 1).eraseDups.map fun claim =>
-    let users := objects.filter (·.exclusiveClaims.contains claim) |>.map (toString ·.id)
-    s!"ReadWriteOnce claim {claim} is mounted by more than one workload: {String.intercalate ", " users}"
-  let duplicate (id : ObjectId) :=
-    if id.isNamespace then s!"namespace {id.name} is declared more than once" else s!"duplicate object {id}"
-  (ids.filter fun i => ids.count i > 1).eraseDups.map duplicate ++ claimProblems
-    ++ (Bundle.undeclaredNamespaces objects).map (fun ns => s!"namespace {ns} is not declared: use namespaced \"{ns}\" do …")
+  let keys := objects.map (·.key)
+  let claims := objects.flatMap (·.claimKeys)
+  let duplicate : Option Kubeconfig × ObjectId → String
+    | (cluster, id) => (if id.isNamespace then s!"namespace {id.name} is declared more than once"
+        else s!"duplicate object {id}") ++ clusterSuffix cluster
+  let claimProblem : Option Kubeconfig × ObjectId → String
+    | (cluster, claim) =>
+      let users := objects.filter (fun o => o.cluster == cluster && o.exclusiveClaims.contains claim)
+      s!"ReadWriteOnce claim {claim}{clusterSuffix cluster} is mounted by more than one workload: {String.intercalate ", " (users.map (toString ·.id))}"
+  (keys.filter fun k => keys.count k > 1).eraseDups.map duplicate
+    ++ (claims.filter fun c => claims.count c > 1).eraseDups.map claimProblem
+    ++ (Bundle.undeclaredNamespaces objects).map (fun (cluster, ns) =>
+      s!"namespace {ns} is not declared{clusterSuffix cluster}: use namespaced \"{ns}\" do …")
     ++ ((Bundle.declaredNamespaces objects).filter Namespace.builtin.contains).eraseDups.map
       (s!"namespace {·} is built in and can't be declared")
-    ++ (objects.filter (·.misplaced)).map fun o =>
+    ++ (objects.filter (·.misplaced)).map (fun o =>
       let place := (o.id.ns.map (s!"in namespace {·}")).getD "cluster-scoped"
-      s!"{o.id} is {place} but declared in namespace {o.declaredIn.getD ""}"
+      s!"{o.id} is {place} but declared in namespace {o.declaredIn.getD ""}")
+    ++ (Bundle.unclustered objects).map (s!"{·.id} is outside every kubeconfig block, but other objects are in one")
 
 open Lean Elab Tactic Meta
 
@@ -100,6 +132,8 @@ def ObjectId.applyPhase (id : ObjectId) : Nat :=
 def Manifest.ordered (m : Manifest) : List AnyObject :=
   m.bundle.objects.mergeSort (·.id.applyPhase ≤ ·.id.applyPhase)
 
-def Manifest.toYaml (m : Manifest) : String := Json.toYamlDocuments (m.ordered.map (·.json))
+def Manifest.toYaml (m : Manifest) : String :=
+  "---\n".intercalate <| (Bundle.clusters m.ordered).map fun cluster =>
+    (cluster.map (s!"# {·}\n")).getD "" ++ Json.toYamlDocuments ((m.ordered.filter (·.cluster == cluster)).map (·.json))
 
 end Togepi

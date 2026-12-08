@@ -91,18 +91,17 @@ def plan (owner : String) (objects : List AnyObject) (live : List Json) : Plan :
       return o.id
     unhashed := objects.filter fun o => liveHash o == some none }
 
-structure Cluster where
-  context : Option String := none
-
 structure Output where
   exitCode : UInt32
   stdout : String
   stderr : String
 
-def Cluster.kubectl (cluster : Cluster) (args : Array String) (input : String := "") : IO Output := do
-  let contextArgs := cluster.context.map (#["--context", ·]) |>.getD #[]
+def Kubeconfig.args (cluster : Kubeconfig) : Array String :=
+  (cluster.path.map (#["--kubeconfig", ·])).getD #[] ++ (cluster.context.map (#["--context", ·])).getD #[]
+
+def Kubeconfig.kubectl (cluster : Kubeconfig) (args : Array String) (input : String := "") : IO Output := do
   let child ← IO.Process.spawn
-    { cmd := "kubectl", args := contextArgs ++ args, stdin := .piped, stdout := .piped, stderr := .piped }
+    { cmd := "kubectl", args := cluster.args ++ args, stdin := .piped, stdout := .piped, stderr := .piped }
   let stdout ← IO.asTask child.stdout.readToEnd
   let stderr ← IO.asTask child.stderr.readToEnd
   let (stdin, child) ← child.takeStdin
@@ -111,13 +110,13 @@ def Cluster.kubectl (cluster : Cluster) (args : Array String) (input : String :=
   let exitCode ← child.wait
   return ⟨exitCode, ← IO.ofExcept stdout.get, ← IO.ofExcept stderr.get⟩
 
-def Cluster.run (cluster : Cluster) (args : Array String) (input : String := "") : IO String := do
+def Kubeconfig.run (cluster : Kubeconfig) (args : Array String) (input : String := "") : IO String := do
   let output ← cluster.kubectl args input
   unless output.exitCode == 0 do
     throw <| .userError s!"kubectl {" ".intercalate args.toList} failed: {output.stderr.trimAsciiEnd}"
   return output.stdout
 
-def Cluster.bestEffort (cluster : Cluster) (args : Array String) : IO String := do
+def Kubeconfig.bestEffort (cluster : Kubeconfig) (args : Array String) : IO String := do
   let output ← cluster.kubectl args
   unless output.exitCode == 0 do
     if output.stdout.trimAscii.isEmpty then
@@ -125,47 +124,76 @@ def Cluster.bestEffort (cluster : Cluster) (args : Array String) : IO String := 
     IO.eprintln s!"togepi: warning: {output.stderr.trimAsciiEnd}"
   return output.stdout
 
-def Cluster.managed (cluster : Cluster) : IO (List Json) := do
+def Kubeconfig.managed (cluster : Kubeconfig) : IO (List Json) := do
   let resources := (← cluster.bestEffort #["api-resources", "--verbs=list,delete", "-o", "name"]).splitOn "\n"
     |>.filter (!·.isEmpty)
   let listed ← cluster.bestEffort #["get", ",".intercalate resources, "--all-namespaces",
     "--selector", ownerLabel, "--show-managed-fields", "--output", "json"]
   match Json.parse listed >>= (·.getObjValAs? (Array Json) "items") with
   | .ok items => return items.toList
-  | .error e => throw <| .userError s!"can't read the cluster's objects: {e}"
+  | .error e => throw <| .userError s!"can't read the objects of {cluster}: {e}"
 
-def Manifest.stamped (manifest : Manifest) (owner : String) (skip : List ObjectId := []) : String :=
-  Json.toYamlDocuments <| (manifest.ordered.filter fun o => !skip.any (·.sameObject o.id)).map (·.stamped owner)
+def stampedYaml (owner : String) (objects : List AnyObject) (skip : List ObjectId := []) : String :=
+  Json.toYamlDocuments <| (objects.filter fun o => !skip.any (·.sameObject o.id)).map (·.stamped owner)
 
 def serverSideArgs : List String := ["--server-side", s!"--field-manager={fieldManager}", "-f", "-"]
 
-def Manifest.plan (manifest : Manifest) (cluster : Cluster) (owner : String) : IO Plan := do
-  unless validLabelValue owner do
-    throw <| .userError s!"{owner} can't be a label value: use at most 63 letters, digits, '-', '_' or '.'"
-  let plan := Togepi.plan owner manifest.bundle.objects (← cluster.managed)
+def Kubeconfig.plan (cluster : Kubeconfig) (owner : String) (objects : List AnyObject) : IO Plan := do
+  let plan := Togepi.plan owner objects (← cluster.managed)
   unless plan.conflicts.isEmpty do
-    throw <| .userError <| "objects managed by another manifest:\n" ++ "\n".intercalate
+    throw <| .userError <| s!"objects in {cluster} managed by another manifest:\n" ++ "\n".intercalate
       (plan.conflicts.map fun (id, other) => s!"  {id} ({other})")
   let changed ← plan.unhashed.filterM fun o => do
-    return (← cluster.kubectl ("diff" :: serverSideArgs).toArray (Json.toYamlDocuments [stamp owner o.json])).exitCode != 0
+    return (← cluster.kubectl ("diff" :: serverSideArgs).toArray (stampedYaml owner [{ o with recreateOnChange := false }])).exitCode != 0
   return { plan with recreate := plan.recreate ++ changed.map (·.id) }
 
-def Cluster.delete (cluster : Cluster) (objects : List ObjectId) : IO String :=
+def Kubeconfig.delete (cluster : Kubeconfig) (objects : List ObjectId) : IO String :=
   if objects.isEmpty then pure "" else
     cluster.run #["delete", "--ignore-not-found", "-f", "-"] (Json.toYamlDocuments (objects.map (·.stub)))
 
-def Manifest.diff (manifest : Manifest) (cluster : Cluster) (owner : String) : IO String := do
-  let plan ← manifest.plan cluster owner
-  let output ← cluster.kubectl ("diff" :: serverSideArgs).toArray (manifest.stamped owner plan.recreate)
-  unless output.exitCode ≤ 1 do
-    throw <| .userError s!"kubectl diff failed: {output.stderr.trimAsciiEnd}"
-  return output.stdout ++ String.join (plan.recreate.map (s!"recreate {·}\n") ++ plan.prune.map (s!"prune {·}\n"))
+structure Target where
+  cluster : Kubeconfig
+  objects : List AnyObject
+  plan : Plan
 
-def Manifest.apply (manifest : Manifest) (cluster : Cluster) (owner : String) : IO String := do
-  let plan ← manifest.plan cluster owner
-  let deleted ← cluster.delete plan.recreate
-  let applied ← if manifest.bundle.objects.isEmpty then pure "" else
-    cluster.run ("apply" :: serverSideArgs).toArray (manifest.stamped owner)
-  return deleted ++ applied ++ (← cluster.delete plan.prune)
+def Manifest.targets (manifest : Manifest) (owner : String) (context : Option String) : IO (List Target) := do
+  unless validLabelValue owner do
+    throw <| .userError s!"{owner} can't be a label value: use at most 63 letters, digits, '-', '_' or '.'"
+  let objects := manifest.ordered
+  let clusters := Bundle.clusters objects
+  if context.isSome && clusters.any (·.isSome) then
+    throw <| .userError "--context only applies to manifests without kubeconfig blocks"
+  let fallback : Kubeconfig := { context }
+  (if clusters.isEmpty then [none] else clusters).mapM fun cluster => do
+    let members := objects.filter (·.cluster == cluster)
+    let cluster := cluster.getD fallback
+    return { cluster, objects := members, plan := ← cluster.plan owner members }
+
+def Manifest.reconcile (manifest : Manifest) (owner : String) (context : Option String)
+    (action : Target → IO String) : IO String := do
+  let targets ← manifest.targets owner context
+  let named := manifest.bundle.objects.any (·.cluster.isSome)
+  return String.join (← targets.mapM fun target => do
+    let output ← action target
+    return if named && !output.isEmpty then s!"# {target.cluster}\n{output}" else output)
+
+def Target.diff (target : Target) (owner : String) : IO String := do
+  let output ← target.cluster.kubectl ("diff" :: serverSideArgs).toArray
+    (stampedYaml owner target.objects target.plan.recreate)
+  unless output.exitCode ≤ 1 do
+    throw <| .userError s!"kubectl diff failed on {target.cluster}: {output.stderr.trimAsciiEnd}"
+  return output.stdout ++ String.join (target.plan.recreate.map (s!"recreate {·}\n") ++ target.plan.prune.map (s!"prune {·}\n"))
+
+def Target.apply (target : Target) (owner : String) : IO String := do
+  let deleted ← target.cluster.delete target.plan.recreate
+  let applied ← if target.objects.isEmpty then pure "" else
+    target.cluster.run ("apply" :: serverSideArgs).toArray (stampedYaml owner target.objects)
+  return deleted ++ applied ++ (← target.cluster.delete target.plan.prune)
+
+def Manifest.diff (manifest : Manifest) (owner : String) (context : Option String) : IO String :=
+  manifest.reconcile owner context (·.diff owner)
+
+def Manifest.apply (manifest : Manifest) (owner : String) (context : Option String) : IO String :=
+  manifest.reconcile owner context (·.apply owner)
 
 end Togepi

@@ -80,7 +80,7 @@ example : Manifest := .of do
 has type
   (ns : Namespace) → Object (ConfigMap AppConfig) ns
 but is expected to have type
-  Builder Unit -/
+  Fleet Unit -/
 #guard_msgs in
 example : Manifest := .of do
   webConfig
@@ -117,5 +117,56 @@ namespace default is built in and can't be declared
 -/
 #guard_msgs in
 example : Manifest := { bundle := ⟨[Namespace.object .default]⟩ }
+
+def fleet : Manifest := .of do
+  kubeconfig "eu" do
+    role
+    namespaced "web" (app "web")
+  kubeconfig { context := "us", path := "/etc/us.yaml" } do
+    namespaced "web" (app "web")
+
+#guard fleet.bundle.objects.map (fun o => (toString ·) <$> o.cluster) ==
+  [some "eu", some "eu", some "eu", some "eu", some "us of /etc/us.yaml", some "us of /etc/us.yaml", some "us of /etc/us.yaml"]
+#guard fleet.toYaml.startsWith "# eu\napiVersion: v1\nkind: Namespace\n"
+#guard (fleet.toYaml.splitOn "# us of /etc/us.yaml\napiVersion: v1\nkind: Namespace\n").length == 2
+
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: invalid bundle:
+namespace web is declared more than once in eu
+duplicate object ConfigMap web/web-config in eu
+duplicate object Pod web/web in eu
+namespace api is not declared in us: use namespaced "api" do …
+-/
+#guard_msgs in
+example : Manifest := .of do
+  kubeconfig "eu" do
+    namespaced "web" (app "web")
+    namespaced "api" (app "api")
+  kubeconfig "eu" (namespaced "web" (app "web"))
+  kubeconfig "us" (app "api" "api")
+
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: invalid bundle:
+ClusterRole reader is outside every kubeconfig block, but other objects are in one
+-/
+#guard_msgs in
+example : Manifest := .of do
+  role
+  kubeconfig "eu" (namespaced "web" (app "web"))
+
+/-- error: Type mismatch
+  kubeconfig { context := some "us" } (namespaced "web" fun ns => Builder.emitIn ns (app "web" ns).objects)
+has type
+  Fleet Unit
+but is expected to have type
+  Builder Unit -/
+#guard_msgs in
+example : Manifest := .of do
+  kubeconfig "eu" do
+    kubeconfig "us" (namespaced "web" (app "web"))
 
 end Tests.Bundle
