@@ -1,6 +1,6 @@
 name = "scaffold"
 version = "0.1.0"
-defaultTargets = ["Scaffold"]
+defaultTargets = ["Scaffold", "Vendor"]
 
 [[require]]
 name = "Togepi"
@@ -9,3 +9,6 @@ path = ".."
 [[lean_lib]]
 name = "Scaffold"
 globs = ["Scaffold.*"]
+
+[[lean_lib]]
+name = "Vendor"

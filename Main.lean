@@ -1,9 +1,9 @@
 import Togepi
-import Togepi.Resolve
+import Togepi.Generate
 open Lean Togepi
 
 def usage : String :=
-  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock, e.g. togepi update MyInfra.dependencies\n  togepi export <manifest>        print a built Manifest as YAML, e.g. togepi export MyInfra.prod"
+  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi export <manifest>        print a built Manifest as YAML, e.g. togepi export MyInfra.prod"
 
 def libraryName (project : String) : String :=
   String.join <| (project.splitOn "-").map fun part => part.capitalize
@@ -71,15 +71,26 @@ unsafe def reporting (action : IO Unit) : IO UInt32 := do
 unsafe def exportManifest (name : String) : IO UInt32 := reporting do
   IO.print (← load Manifest ``Manifest name.toName).toYaml
 
+def cache : System.FilePath := ".lake" / "togepi" / "artifacts"
+
+def generateVendor (dependencies : Dependencies) : IO Unit := do
+  let modules ← generate dependencies (← readLock "togepi.lock") cache "Vendor"
+  IO.println s!"generated {modules.length} modules in Vendor/"
+
 unsafe def update (name : String) : IO UInt32 := reporting do
   let dependencies ← load Dependencies ``Dependencies name.toName
-  let locked ← resolveAll dependencies (".lake" / "togepi" / "artifacts")
+  let locked ← resolveAll dependencies cache
   IO.FS.writeFile "togepi.lock" (lockfileYaml locked)
   for (name, l) in locked do
     IO.println s!"{name} {l.requested} → {l.resolved.version} ({l.artifacts.length} files)"
+  generateVendor dependencies
+
+unsafe def regenerate (name : String) : IO UInt32 := reporting do
+  generateVendor (← load Dependencies ``Dependencies name.toName)
 
 unsafe def main : List String → IO UInt32
   | ["init", project] => initProject project
   | ["update", name] => update name
+  | ["generate", name] => regenerate name
   | ["export", name] => exportManifest name
   | _ => do IO.eprintln usage; return 1

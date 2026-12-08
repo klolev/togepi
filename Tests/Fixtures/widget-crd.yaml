@@ -1,0 +1,83 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: widgets.example.com
+spec:
+  group: example.com
+  names:
+    kind: Widget
+    plural: widgets
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          description: A widget. Comments like -/ must not break docs.
+          type: object
+          required: [spec]
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              required: [size]
+              properties:
+                size:
+                  description: How big the widget is.
+                  type: string
+                  enum: [Small, Large]
+                replicas: {type: integer, format: int32}
+                ratio: {type: number}
+                enabled: {type: boolean}
+                port:
+                  x-kubernetes-int-or-string: true
+                type: {type: string}
+                labels:
+                  type: object
+                  additionalProperties: {type: string}
+                settings:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                parts:
+                  type: array
+                  x-kubernetes-list-type: map
+                  x-kubernetes-list-map-keys: [name]
+                  items:
+                    type: object
+                    required: [name, count]
+                    properties:
+                      name: {type: string}
+                      count: {type: integer}
+                matrix:
+                  type: array
+                  items:
+                    type: array
+                    items: {type: integer}
+                choice:
+                  anyOf:
+                    - type: integer
+                    - type: string
+            status:
+              type: object
+              properties:
+                ready: {type: boolean}
+    - name: v2beta1
+      served: true
+      storage: false
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              properties:
+                size: {type: string}
+    - name: v0
+      served: false
+      storage: false
+      schema:
+        openAPIV3Schema:
+          type: object

@@ -77,8 +77,8 @@ instance [ToJson β] : ToJson (KeyMap β) where
 def KeyMap.toJsonWith (m : KeyMap β) (render : β → Json) : Json :=
   if m.entries.isEmpty then .null else Json.mkObj <| m.entries.map fun (k, v) => (k, render v)
 
-def KeyMap.toNamedList [ToJson β] (m : KeyMap β) : Json :=
-  toJson <| m.entries.map fun (k, v) => (toJson v).mergeObj (Json.mkObj [("name", toJson k)])
+def KeyMap.toNamedList [ToJson β] (m : KeyMap β) (key := "name") : Json :=
+  toJson <| m.entries.map fun (k, v) => (toJson v).mergeObj (Json.mkObj [(key, toJson k)])
 
 abbrev StringMap := KeyMap String
 
