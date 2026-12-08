@@ -2,6 +2,7 @@ module
 
 public import Togepi.Core.Object
 public import Togepi.Core.Yaml
+public import Togepi.Admission
 
 @[expose] public section
 
@@ -13,6 +14,25 @@ class ExclusiveClaims {N : Type} (α : N → Type) where
   exclusiveClaims {ns : N} : α ns → List ObjectId
 
 instance (priority := low) {α : N → Type} : ExclusiveClaims α := ⟨fun _ => []⟩
+
+inductive ReadyCheck
+  | condition (name : String)
+  | jsonPath (path value : String)
+  | rollout
+  deriving DecidableEq, Repr
+
+class Readiness {N : Type} (α : N → Type) where
+  readiness : Option ReadyCheck
+
+instance (priority := low) {α : N → Type} : Readiness α := ⟨none⟩
+
+def ObjectId.isCustomResourceDefinition (id : ObjectId) : Bool :=
+  id.gvk.group == "apiextensions.k8s.io" && id.gvk.kind == "CustomResourceDefinition"
+
+def ObjectId.readiness? (id : ObjectId) : Option ReadyCheck :=
+  if id.isCustomResourceDefinition then some (.condition "Established")
+  else if id.isNamespace then some (.jsonPath "{.status.phase}" "Active")
+  else none
 
 structure Kubeconfig where
   context : Option String := none
@@ -31,12 +51,17 @@ structure AnyObject where
   declaredIn : Option Namespace := none
   recreateOnChange : Bool := false
   cluster : Option Kubeconfig := none
+  stage : Nat := 0
+  readiness : Option ReadyCheck := none
 
-instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] :
+def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|> o.id.readiness?
+
+
+instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] :
     CoeOut (Object (N := N) α ns l a) AnyObject :=
   ⟨fun o =>
     { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body
-      recreateOnChange := o.metadata.recreateOnChange }⟩
+      recreateOnChange := o.metadata.recreateOnChange, readiness := Readiness.readiness α }⟩
 
 def AnyObject.key (o : AnyObject) : Option Kubeconfig × ObjectId := (o.cluster, o.id)
 
@@ -124,13 +149,10 @@ structure Manifest where
 instance : ToJson Manifest where
   toJson m := toJson m.bundle
 
-def ObjectId.applyPhase (id : ObjectId) : Nat :=
-  if id.isNamespace then 0
-  else if id.gvk.group == "apiextensions.k8s.io" && id.gvk.kind == "CustomResourceDefinition" then 1
-  else 2
+def ObjectId.applyPhase (id : ObjectId) : Nat := installPhase id.gvk.kind
 
 def Manifest.ordered (m : Manifest) : List AnyObject :=
-  m.bundle.objects.mergeSort (·.id.applyPhase ≤ ·.id.applyPhase)
+  m.bundle.objects.mergeSort fun a b => a.stage < b.stage || (a.stage == b.stage && a.id.applyPhase ≤ b.id.applyPhase)
 
 def Manifest.toYaml (m : Manifest) : String :=
   "---\n".intercalate <| (Bundle.clusters m.ordered).map fun cluster =>

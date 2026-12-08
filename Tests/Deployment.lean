@@ -168,3 +168,24 @@ example (ns : Namespace) : Object Service ns :=
     body := { selector := (web ns).selector, ports := [{ target := "http", port := some 8080 }, { target := "metrics", port := some 80 }] } }
 
 end Tests.Deployment
+
+namespace Tests.Deployment
+
+def staged : Manifest := .of do
+  kubeconfig "eu" do
+    role
+    namespaced "web" do
+      config "web"
+      awaitReady
+      web
+  awaitReady
+  kubeconfig "us" do
+    namespaced "web" web
+
+#guard staged.ordered.map (fun o => (toString o.id, o.stage)) ==
+  [ ("Namespace web", 0), ("ConfigMap web/web-config", 0), ("ClusterRole reader", 0)
+  , ("Namespace web", 1), ("Deployment web/web", 1), ("Deployment web/web", 1) ]
+#guard staged.bundle.objects.map (·.readyCheck?) ==
+  [none, some (.jsonPath "{.status.phase}" "Active"), none, some .rollout, some (.jsonPath "{.status.phase}" "Active"), some .rollout]
+
+end Tests.Deployment

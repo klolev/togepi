@@ -1,6 +1,7 @@
 module
 
 public import Togepi.Core.Bundle
+public import Togepi.Admission
 
 @[expose] public section
 
@@ -121,7 +122,8 @@ def Kubeconfig.bestEffort (cluster : Kubeconfig) (args : Array String) : IO Stri
   unless output.exitCode == 0 do
     if output.stdout.trimAscii.isEmpty then
       throw <| .userError s!"kubectl {" ".intercalate args.toList} failed: {output.stderr.trimAsciiEnd}"
-    IO.eprintln s!"togepi: warning: {output.stderr.trimAsciiEnd}"
+    let problems := (output.stderr.splitOn "\n").filter fun line => !line.isEmpty && !line.startsWith "Warning:"
+    IO.eprintln s!"togepi: warning: {"\n".intercalate problems}"
   return output.stdout
 
 def Kubeconfig.managed (cluster : Kubeconfig) : IO (List Json) := do
@@ -151,6 +153,108 @@ def Kubeconfig.delete (cluster : Kubeconfig) (objects : List ObjectId) : IO Stri
   if objects.isEmpty then pure "" else
     cluster.run #["delete", "--ignore-not-found", "-f", "-"] (Json.toYamlDocuments (objects.map (·.stub)))
 
+structure Served where
+  kind : String
+  resource : String
+  namespaced : Bool
+
+def Kubeconfig.served (cluster : Kubeconfig) (group version : String) : IO (Option (List Served)) := do
+  let path := if group.isEmpty then s!"/api/{version}" else s!"/apis/{group}/{version}"
+  let output ← cluster.kubectl #["get", "--raw", path]
+  if output.exitCode != 0 then return none
+  let some resources := (Json.parse output.stdout >>= (·.getObjValAs? (Array Json) "resources")).toOption | return none
+  return some <| resources.toList.filterMap fun resource => do
+    let name ← (resource.getObjValAs? String "name").toOption
+    guard !(name.contains '/')
+    return ⟨← (resource.getObjValAs? String "kind").toOption, name,
+      (resource.getObjValAs? Bool "namespaced").toOption.getD false⟩
+
+def Kubeconfig.items (cluster : Kubeconfig) (args : Array String) : IO (List Json) := do
+  match Json.parse (← cluster.run (args ++ #["--output", "json"])) >>= (·.getObjValAs? (Array Json) "items") with
+  | .ok items => return items.toList
+  | .error e => throw <| .userError s!"can't read kubectl output from {cluster}: {e}"
+
+def Kubeconfig.webhooks (cluster : Kubeconfig) : IO (List Webhook) :=
+  (·.flatMap webhooksOf) <$> cluster.items #["get", "validatingwebhookconfigurations,mutatingwebhookconfigurations"]
+
+def Kubeconfig.serving (cluster : Kubeconfig) (service : String × String) : IO Bool := do
+  let slices ← cluster.items #["get", "endpointslices", "--namespace", service.1,
+    "--selector", s!"kubernetes.io/service-name={service.2}"]
+  return slices.any fun slice => match slice.getObjValD "endpoints" with
+    | .arr endpoints => endpoints.any fun endpoint => (endpoint.getObjValD "conditions").getObjValD "ready" != false
+    | _ => false
+
+def Kubeconfig.namespaceLabels (cluster : Kubeconfig) (ns : Namespace) : IO Labels := do
+  let output ← cluster.kubectl #["get", "namespace", ns, "--output", "json"]
+  return if output.exitCode == 0 then ((Json.parse output.stdout).toOption.map labelsOf).getD [] else []
+
+def Kubeconfig.conversion (cluster : Kubeconfig) (definition : String) : IO (Option (String × String)) := do
+  let output ← cluster.kubectl #["get", "customresourcedefinition", definition, "--output", "json"]
+  if output.exitCode != 0 then return none
+  return (Json.parse output.stdout).toOption.bind conversionService
+
+structure Blocker where
+  reason : String
+  internal : Bool := false
+
+def Kubeconfig.blockers (cluster : Kubeconfig) (owner : String) (objects pending : List AnyObject) :
+    IO (List (AnyObject × List Blocker)) := do
+  let mut served : List ((String × String) × Option (List Served)) := []
+  for o in pending do
+    let key := (o.id.gvk.group, o.id.gvk.version)
+    unless served.any (·.1 == key) do served := (key, ← cluster.served key.1 key.2) :: served
+  let live ← cluster.webhooks
+  let mut serving : List ((String × String) × Bool) := []
+  for service in (live.filterMap (·.service) ++ pending.flatMap fun o =>
+      if isWebhookConfiguration o.json then (webhooksOf o.json).filterMap (·.service) else []).eraseDups do
+    serving := (service, ← cluster.serving service) :: serving
+  let down (webhook : Webhook) : Option String := do
+    let service ← webhook.service
+    guard !((serving.lookup service).getD false)
+    return s!"webhook {webhook.name} ({service.1}/{service.2} has no ready endpoints)"
+  let declared := pending.filter (isWebhookConfiguration ·.json)
+  let mut conversions : List (String × Option (String × String)) := []
+  let mut result := []
+  for o in pending do
+    let some resources := (served.lookup (o.id.gvk.group, o.id.gvk.version)).join
+      | result := result ++ [(o, [{ reason := s!"API {o.id.gvk.apiVersion} to be served" : Blocker }])]; continue
+    let some resource := resources.find? (·.kind == o.id.gvk.kind)
+      | result := result ++ [(o, [{ reason := s!"API {o.id.gvk.apiVersion} to serve {o.id.gvk.kind}" : Blocker }])]; continue
+    let namespaceLabels ← match o.id.ns with
+      | none => pure []
+      | some ns => match objects.find? fun n => n.id.isNamespace && n.id.name == ns with
+        | some declaration => pure (labelsOf (declaration.stamped owner))
+        | none => cluster.namespaceLabels ns
+    let admitted : Admitted :=
+      { group := o.id.gvk.group, resource := resource.resource, namespaced := resource.namespaced
+        labels := labelsOf (o.stamped owner)
+        namespaceLabels := namespaceLabels ++ (o.id.ns.map (("kubernetes.io/metadata.name", ·))).toList }
+    let definition := s!"{resource.resource}.{o.id.gvk.group}"
+    let conversion ← if builtinGroup o.id.gvk.group then pure none else
+      match conversions.lookup definition with
+      | some known => pure known
+      | none => do
+        let found ← cluster.conversion definition
+        conversions := (definition, found) :: conversions
+        pure found
+    let converting ← match conversion with
+      | none => pure []
+      | some service => do
+        let up ← match serving.lookup service with
+          | some known => pure known
+          | none => do
+            let found ← cluster.serving service
+            serving := (service, found) :: serving
+            pure found
+        pure (if up then [] else [s!"conversion webhook of {definition} ({service.1}/{service.2} has no ready endpoints)"])
+    let own := if isWebhookConfiguration o.json then (webhooksOf o.json).filterMap down else []
+    let intercepting := (live.filter (·.intercepts admitted)).filterMap down
+    let configurations := declared.filter fun c =>
+      c.id != o.id && (webhooksOf c.json).any (·.intercepts admitted)
+    result := result ++ [(o, (converting ++ own ++ intercepting).map ({ reason := · })
+      ++ configurations.map fun c => { reason := s!"{c.id} to be applied", internal := true })]
+  return result
+
 structure Target where
   cluster : Kubeconfig
   objects : List AnyObject
@@ -169,31 +273,92 @@ def Manifest.targets (manifest : Manifest) (owner : String) (context : Option St
     let cluster := cluster.getD fallback
     return { cluster, objects := members, plan := ← cluster.plan owner members }
 
-def Manifest.reconcile (manifest : Manifest) (owner : String) (context : Option String)
-    (action : Target → IO String) : IO String := do
-  let targets ← manifest.targets owner context
-  let named := manifest.bundle.objects.any (·.cluster.isSome)
-  return String.join (← targets.mapM fun target => do
-    let output ← action target
-    return if named && !output.isEmpty then s!"# {target.cluster}\n{output}" else output)
+def Manifest.named (manifest : Manifest) : Bool := manifest.bundle.objects.any (·.cluster.isSome)
+
+def Target.heading (target : Target) (named : Bool) (output : String) : String :=
+  if named && !output.isEmpty then s!"# {target.cluster}\n{output}" else output
+
+def describeWaits (blocked : List (AnyObject × List Blocker)) : List String :=
+  blocked.filterMap fun (o, blockers) =>
+    if blockers.isEmpty then none else some s!"{o.id} waits for {", ".intercalate (blockers.map (·.reason))}"
 
 def Target.diff (target : Target) (owner : String) : IO String := do
-  let output ← target.cluster.kubectl ("diff" :: serverSideArgs).toArray
-    (stampedYaml owner target.objects target.plan.recreate)
+  let blocked := (← target.cluster.blockers owner target.objects target.objects).map fun (o, blockers) =>
+    (o, blockers.filter (!·.internal))
+  let waiting := blocked.filter (!·.2.isEmpty)
+  let skip := target.plan.recreate ++ waiting.map (·.1.id)
+  let output ← target.cluster.kubectl ("diff" :: serverSideArgs).toArray (stampedYaml owner target.objects skip)
   unless output.exitCode ≤ 1 do
     throw <| .userError s!"kubectl diff failed on {target.cluster}: {output.stderr.trimAsciiEnd}"
-  return output.stdout ++ String.join (target.plan.recreate.map (s!"recreate {·}\n") ++ target.plan.prune.map (s!"prune {·}\n"))
+  return output.stdout ++ String.join
+    ((describeWaits waiting).map (· ++ "\n") ++ target.plan.recreate.map (s!"recreate {·}\n")
+      ++ target.plan.prune.map (s!"prune {·}\n"))
 
-def Target.apply (target : Target) (owner : String) : IO String := do
-  let deleted ← target.cluster.delete target.plan.recreate
-  let applied ← if target.objects.isEmpty then pure "" else
-    target.cluster.run ("apply" :: serverSideArgs).toArray (stampedYaml owner target.objects)
-  return deleted ++ applied ++ (← target.cluster.delete target.plan.prune)
+def waitTimeout : String := "--timeout=5m"
+def waitLimit : Nat := 5 * 60 * 1000
 
-def Manifest.diff (manifest : Manifest) (owner : String) (context : Option String) : IO String :=
-  manifest.reconcile owner context (·.diff owner)
+def Kubeconfig.await (cluster : Kubeconfig) (objects : List AnyObject) : IO String := do
+  let checks := (objects.filterMap (·.readyCheck?)).eraseDups
+  String.join <$> checks.mapM fun check => do
+    let stubs := Json.toYamlDocuments <| (objects.filter (·.readyCheck? == some check)).map (·.id.stub)
+    match check with
+    | .condition name => cluster.run #["wait", s!"--for=condition={name}", waitTimeout, "-f", "-"] stubs
+    | .jsonPath path value => cluster.run #["wait", s!"--for=jsonpath={path}={value}", waitTimeout, "-f", "-"] stubs
+    | .rollout => cluster.run #["rollout", "status", waitTimeout, "-f", "-"] stubs
 
-def Manifest.apply (manifest : Manifest) (owner : String) (context : Option String) : IO String :=
-  manifest.reconcile owner context (·.apply owner)
+def Kubeconfig.applyObjects (cluster : Kubeconfig) (owner : String) (objects : List AnyObject) : IO String :=
+  if objects.isEmpty then pure "" else cluster.run ("apply" :: serverSideArgs).toArray (stampedYaml owner objects)
+
+def Manifest.diff (manifest : Manifest) (owner : String) (context : Option String) : IO String := do
+  let targets ← manifest.targets owner context
+  return String.join (← targets.mapM fun target => return target.heading manifest.named (← target.diff owner))
+
+def Manifest.apply (manifest : Manifest) (owner : String) (context : Option String) : IO String := do
+  let targets ← manifest.targets owner context
+  let last := (manifest.bundle.objects.map (·.stage)).foldl max 0
+  let current ← IO.mkRef (none : Option Kubeconfig)
+  let report (target : Target) (output : String) : IO Unit := do
+    if output.isEmpty then return
+    if manifest.named && (← current.get) != some target.cluster then
+      IO.println s!"# {target.cluster}"
+      current.set (some target.cluster)
+    IO.print output
+    (← IO.getStdout).flush
+  for target in targets do report target (← target.cluster.delete target.plan.recreate)
+  for stage in List.range (last + 1) do
+    let mut remaining := targets.map fun target => target.objects.filter (·.stage == stage)
+    let started ← IO.monoMsNow
+    let mut reported : List String := []
+    while remaining.any (!·.isEmpty) do
+      let mut progressed := false
+      let mut waits : List (Target × List String) := []
+      for (target, index) in targets.zipIdx do
+        let pending := remaining[index]!
+        if pending.isEmpty then continue
+        let blocked ← target.cluster.blockers owner target.objects pending
+        let ready := (blocked.filter (·.2.isEmpty)).map (·.1)
+        if ready.isEmpty && blocked.all (·.2.all (·.internal)) then
+          throw <| .userError <| s!"objects in {target.cluster} wait on each other:\n  " ++
+            "\n  ".intercalate (describeWaits blocked)
+        unless ready.isEmpty do
+          report target (← target.cluster.applyObjects owner ready)
+          progressed := true
+        remaining := remaining.set index (pending.filter fun o => !ready.any (·.id == o.id))
+        waits := waits ++ [(target, describeWaits blocked)]
+      if progressed then continue
+      let lines := waits.flatMap (·.2)
+      if (← IO.monoMsNow) - started > waitLimit then
+        throw <| .userError <| "gave up after 5 minutes:\n  " ++ "\n  ".intercalate lines
+      if lines != reported then
+        for (target, waiting) in waits do report target (String.join (waiting.map (s!"waiting: {·}\n")))
+        reported := lines
+      IO.sleep 2000
+    if stage < last then
+      for target in targets do
+        let waiting := target.objects.filter fun o => o.stage == stage && o.readyCheck?.isSome
+        report target (String.join (waiting.map (s!"waiting for {·.id}\n")))
+        report target (← target.cluster.await waiting)
+  for target in targets do report target (← target.cluster.delete target.plan.prune)
+  return ""
 
 end Togepi

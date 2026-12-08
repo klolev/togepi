@@ -69,3 +69,13 @@ def recreated : AnyObject :=
   [live "storage.k8s.io/v1" "StorageClass" "fast" none "Infra.prod" (hash := "old")]).recreate == []
 
 end Tests.Cluster
+
+namespace Tests.Cluster
+
+def widgets : AnyObject :=
+  { id := ⟨⟨"apiextensions.k8s.io", "v1", "CustomResourceDefinition"⟩, "widgets.example.com", none⟩
+    json := Json.mkObj [("spec", Json.mkObj [("group", "example.com"), ("names", Json.mkObj [("kind", "Widget")])])] }
+
+#guard widgets.readyCheck? == some (.condition "Established")
+
+end Tests.Cluster

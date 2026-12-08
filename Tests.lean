@@ -16,3 +16,4 @@ import Tests.Resolve
 import Tests.Codegen
 import Tests.Optional
 import Tests.Cluster
+import Tests.Admission

@@ -196,6 +196,7 @@ structure Pod (ports : List String) (ns : Namespace) where
 instance : ToJson (Pod ports ns) := ⟨fun p => Json.mkObj [("spec", toJson p.spec)]⟩
 
 instance : Kind (Pod ports) := ⟨⟨"", "v1", "Pod"⟩⟩
+instance : Readiness (Pod ports) := ⟨some (.condition "Ready")⟩
 instance : ExclusiveClaims (Pod ports) := ⟨fun {ns} p => PersistentVolumeClaim.ids ns p.spec.exclusiveClaims⟩
 
 end Togepi
