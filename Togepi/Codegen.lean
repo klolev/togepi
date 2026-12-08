@@ -145,7 +145,7 @@ partial def structSource (name parameter : String) (description : Option String)
     else s!"({literal field}, toJson ({value}.map fun value => {t.render "value"}))"
   let header := if parameter.isEmpty then s!"structure {name} where" else s!"structure {name} {parameter} where"
   let instanceHeader := if parameter.isEmpty then s!"instance : ToJson {name}" else s!"instance : ToJson ({name} scope)"
-  s!"{docComment "" description}{header}\n{String.join declaration}\n{instanceHeader} where\n  toJson value := compactObject [{", ".intercalate renders}]\n"
+  s!"{docComment "" description}{header}\n{String.join declaration}\n{instanceHeader} where\n  toJson {if renders.isEmpty then "_" else "value"} := compactObject [{", ".intercalate renders}]\n"
 
 end
 
@@ -201,6 +201,31 @@ def objectEntry (object : Json) (index : Nat) (substitute : Bool) : Except Strin
     | some ns => s!"some {interpolated ns substitute}"
     | none => "none"
   return s!"    \{ id := ⟨⟨{literal group}, {literal version}, {literal kind}⟩, {interpolated name substitute}, {ns}⟩, json := documents.getD {index} .null }"
+
+def releaseNamespace : String := "togepi-release-namespace"
+
+def placed (text : String) : String :=
+  match text.splitOn releaseNamespace with
+  | [plain] => literal plain
+  | ["", ""] => "ns"
+  | parts => "(" ++ " ++ ns ++ ".intercalate (parts.map literal) ++ ")"
+
+def releaseEntry (lookup : Bool) (object : Json) (index : Nat) : Except String String := do
+  let some ⟨group, version, kind⟩ := gvk object | throw "object without apiVersion or kind"
+  let metadata := (obj? object "metadata").getD .null
+  let some name := str? metadata "name" | throw s!"{kind} without metadata.name"
+  let ns := ((str? metadata "namespace").map (s!"some {placed ·}")).getD "none"
+  return s!"    \{ id := ⟨⟨{literal group}, {literal version}, {literal kind}⟩, {placed name}, {ns}⟩, json := documents.getD {index} .null{if lookup then ", chart := some (chart ns)" else ""} }"
+
+def releaseModule (moduleName : String) (objects : List Json) (lookup : Option (String × String × Json)) :
+    Except String String := do
+  let entries ← objects.zipIdx.mapM fun (object, index) => releaseEntry lookup.isSome object index
+  let chart := match lookup with
+    | some (archive, release, values) =>
+      s!"def chart (ns : Namespace) : Chart :=\n  \{ archive := {literal archive}, release := {literal release}, releaseNamespace := ns\n    values := (Json.parse {literal values.compress}).toOption.getD .null }\n\n"
+    | none => ""
+  let json := (Json.arr objects.toArray).compress
+  return s!"import Togepi\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\ndef source : String := {literal json}\n\ndef placed (ns : Namespace) (text : String) : String := text.replace {literal releaseNamespace} ns\n\n{chart}def bundle (ns : Namespace) : Bundle :=\n  let documents := match Json.parse (placed ns source) with\n    | .ok (.arr documents) => documents.toList\n    | _ => []\n  ⟨[\n{",\n".intercalate entries}]⟩\n\ndef release : Namespaced Ready := fun ns => Builder.handle (bundle ns).objects\n\nend {moduleName}\n"
 
 def bundleModule (moduleName : String) (text : String) (objects : List Json) (substitute : Bool) : Except String String := do
   let entries ← objects.zipIdx.mapM fun (object, index) => objectEntry object index substitute

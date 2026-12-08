@@ -214,3 +214,31 @@ def dependencies (name : String) : List String :=
 #guard dependencies "Pod operators/operator" == []
 
 end Tests.Deployment
+
+namespace Tests.Deployment
+
+def foundations : Builder Ready := do
+  let reader ← role
+  namespaced "operators" (app "operator")
+  return reader
+
+def layered : Manifest := .of do
+  kubeconfig "mgmt" do
+    let foundations ← foundations
+    awaitReady foundations
+    namespaced "api" (app "api")
+
+def single : Manifest := .of do
+  let foundations ← foundations
+  awaitReady foundations
+  namespaced "api" (app "api")
+
+def plain : Manifest := .of do
+  foundations
+  namespaced "api" (app "api")
+
+#guard [layered, single].all fun m => (m.bundle.objects.find? (toString ·.id == "Pod api/api")).any
+  (·.dependsOn.map toString == ["ClusterRole reader"])
+#guard plain.bundle.objects.all (·.dependsOn.isEmpty)
+
+end Tests.Deployment

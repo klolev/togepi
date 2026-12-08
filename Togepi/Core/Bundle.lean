@@ -32,6 +32,7 @@ def ObjectId.isCustomResourceDefinition (id : ObjectId) : Bool :=
 def ObjectId.readiness? (id : ObjectId) : Option ReadyCheck :=
   if id.isCustomResourceDefinition then some (.condition "Established")
   else if id.isNamespace then some (.jsonPath "{.status.phase}" "Active")
+  else if id.gvk.group == "apps" && ["Deployment", "StatefulSet", "DaemonSet"].contains id.gvk.kind then some .rollout
   else none
 
 structure Kubeconfig where
@@ -44,6 +45,13 @@ instance : Coe String Kubeconfig := ⟨fun context => { context }⟩
 instance : ToString Kubeconfig where
   toString k := k.context.getD "current context" ++ (k.path.map (s!" of {·}")).getD ""
 
+structure Chart where
+  archive : String
+  release : String
+  values : Json
+  releaseNamespace : Namespace
+  deriving BEq
+
 structure AnyObject where
   id : ObjectId
   json : Json
@@ -54,6 +62,7 @@ structure AnyObject where
   stage : Nat := 0
   readiness : Option ReadyCheck := none
   dependsOn : List ObjectId := []
+  chart : Option Chart := none
 
 def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|> o.id.readiness?
 

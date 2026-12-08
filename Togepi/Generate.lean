@@ -28,16 +28,32 @@ def cachedArtifact (cache : System.FilePath) (artifact : Artifact) : IO System.F
       throw <| .userError s!"{artifact.url} now has sha256 {downloaded.sha256}, but togepi.lock says {artifact.sha256}; run togepi update"
   return path
 
-def chartCrds (archive : System.FilePath) (scratch : System.FilePath) : IO (List String) := do
-  if ← scratch.pathExists then IO.FS.removeDirAll scratch
-  IO.FS.createDirAll scratch
-  discard <| run "tar" #["-xzf", archive.toString, "-C", scratch.toString]
-  let files ← scratch.walkDir
-  let crds := files.filter fun f =>
-    (f.components.contains "crds") && (f.extension == some "yaml" || f.extension == some "yml")
-  crds.toList.mapM IO.FS.readFile
+def renderChart (release : String) (values : Json) (archive valuesFile : System.FilePath) : IO String := do
+  IO.FS.writeFile valuesFile (if values == .null then "{}" else values.compress)
+  run "helm" #["template", release, archive.toString, "--namespace", Codegen.releaseNamespace,
+    "--include-crds", "--skip-tests", "--values", valuesFile.toString]
 
 def isCrd (object : Json) : Bool := (object.getObjValAs? String "kind").toOption == some "CustomResourceDefinition"
+
+def kindOf (object : Json) : String := (object.getObjValAs? String "kind").toOption.getD ""
+
+def clusterScopedKinds : List String :=
+  [ "Namespace", "Node", "PersistentVolume", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition"
+  , "StorageClass", "CSIDriver", "CSINode", "VolumeAttachment", "PriorityClass", "RuntimeClass", "IngressClass"
+  , "MutatingWebhookConfiguration", "ValidatingWebhookConfiguration", "ValidatingAdmissionPolicy"
+  , "ValidatingAdmissionPolicyBinding", "APIService", "CertificateSigningRequest", "FlowSchema"
+  , "PriorityLevelConfiguration" ]
+
+def placeInRelease (objects : List Json) : List Json :=
+  let clusterKinds := clusterScopedKinds ++ (objects.filter isCrd).filterMap fun crd => do
+    let spec ← (crd.getObjVal? "spec").toOption
+    guard ((spec.getObjValAs? String "scope").toOption == some "Cluster")
+    (spec.getObjVal? "names" >>= (·.getObjValAs? String "kind")).toOption
+  objects.filterMap fun object =>
+    if kindOf object == "" then none else
+    let metadata := (object.getObjVal? "metadata").toOption.getD (Json.mkObj [])
+    if clusterKinds.contains (kindOf object) || (metadata.getObjVal? "namespace").isOk then some object
+    else some (object.setObjVal! "metadata" (metadata.setObjVal! "namespace" Codegen.releaseNamespace))
 
 def generate (dependencies : Dependencies) (lock : List (String × List Artifact)) (cache output : System.FilePath) :
     IO (List String) := do
@@ -49,19 +65,26 @@ def generate (dependencies : Dependencies) (lock : List (String × List Artifact
     let moduleName := s!"Vendor.{Codegen.pascal name}"
     let directory := output / Codegen.pascal name
     let paths ← artifacts.mapM (cachedArtifact cache)
-    let (texts, bundled) ← match d.source with
-      | .helm .. => do
-        let crds ← paths.flatMapM fun path => chartCrds path (cache / "chart")
-        pure (crds, false)
-      | _ => do pure (← paths.mapM IO.FS.readFile, true)
+    let lookup := match d.source, paths with
+      | .helm _ _ release, [path] => if release.lookup then some (path.toString, release.name.getD name, release.values) else none
+      | _, _ => none
+    let (texts, chart) ← match d.source with
+      | .helm _ _ release => do
+        pure (← paths.mapM (renderChart (release.name.getD name) release.values · (cache / "values.json")), true)
+      | _ => do pure (← paths.mapM IO.FS.readFile, false)
     let text := "\n---\n".intercalate texts
     let objects ← IO.ofExcept (Yaml.parse text)
+    let objects := if chart then placeInRelease objects else objects
     for crd in objects.filter isCrd do
       let (kind, source) ← IO.ofExcept ((Codegen.crdModule moduleName crd).mapError (s!"{name}: {·}"))
       IO.FS.createDirAll directory
       IO.FS.writeFile (directory / s!"{kind}.lean") source
       modules := modules.push s!"{moduleName}.{kind}"
-    if bundled then
+    if chart then
+      let source ← IO.ofExcept ((Codegen.releaseModule moduleName objects lookup).mapError (s!"{name}: {·}"))
+      IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
+      modules := modules.push moduleName
+    else
       let source ← IO.ofExcept ((Codegen.bundleModule moduleName text objects d.substituteVars).mapError (s!"{name}: {·}"))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
       modules := modules.push moduleName

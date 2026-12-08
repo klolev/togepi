@@ -39,6 +39,8 @@ def Builder.handle (objects : List AnyObject) : Builder Ready := do
 
 instance : CoeOut Bundle (Builder Ready) := ⟨(Builder.handle ·.objects)⟩
 
+instance : Coe (Builder Ready) (Builder Unit) := ⟨Functor.discard⟩
+
 instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] :
     CoeOut (Object (N := N) α ns l a) (Builder Ready) := ⟨(Builder.handle [·])⟩
 
@@ -62,6 +64,8 @@ instance [Kind α] [∀ ns, ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims �
 instance : CoeOut (Namespace → Bundle) (Namespaced Ready) :=
   ⟨fun f ns => do Builder.emitIn ns (f ns).objects; return { objects := (f ns).objects.map (·.id) }⟩
 
+instance : Coe (Namespaced Ready) (Namespaced Unit) := ⟨fun body ns => discard (body ns)⟩
+
 def namespaced (ns : Namespace) (body : Namespaced Unit) : Builder Unit := do
   unless Namespace.builtin.contains ns do Builder.emit [Namespace.object ns]
   let waits := (← get).waits
@@ -76,6 +80,8 @@ instance : Monad Fleet where
   bind fleet next := ⟨fleet.builder >>= (next · |>.builder)⟩
 
 instance : Coe (Builder Unit) (Fleet Unit) := ⟨Fleet.mk⟩
+
+instance : Coe (Builder Ready) (Fleet Ready) := ⟨Fleet.mk⟩
 
 instance : Coe Bundle (Fleet Unit) := ⟨(⟨Builder.emit ·.objects⟩)⟩
 

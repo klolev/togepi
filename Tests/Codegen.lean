@@ -1,3 +1,4 @@
+import Togepi.Generate
 import Tests.Regenerate
 import Tests.Generated.Widget
 import Tests.Generated.Widgets
@@ -66,5 +67,33 @@ namespace Tests.Codegen
 instance : Readiness Generated.V1.Widget := ⟨some (.condition "Available")⟩
 
 #guard (widget : AnyObject).readyCheck? == some (.condition "Available")
+
+end Tests.Codegen
+
+namespace Tests.Codegen
+
+#guard Codegen.placed "togepi-release-namespace" == "ns"
+#guard Codegen.placed "plain" == "\"plain\""
+#guard Codegen.placed "webhook.togepi-release-namespace.svc" == "(\"webhook.\" ++ ns ++ \".svc\")"
+
+def rendered : List Json := [
+  json% {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "web"}},
+  json% {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "dns", "namespace": "kube-system"}},
+  json% {"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": {"name": "reader"}},
+  json% {"apiVersion": "example.com/v1", "kind": "Gadget", "metadata": {"name": "gadget"}},
+  json% {"apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition", "metadata": {"name": "gadgets.example.com"},
+    "spec": {"scope": "Cluster", "names": {"kind": "Gadget"}}},
+  .null ]
+
+def namespaceOf (object : Json) : Option String :=
+  (object.getObjVal? "metadata" >>= (·.getObjValAs? String "namespace")).toOption
+
+def releaseSource (lookup : Option (String × String × Json)) : String :=
+  (Codegen.releaseModule "M" (placeInRelease rendered) lookup).toOption.getD ""
+
+#guard ((releaseSource none).splitOn "chart := some (chart ns)").length == 1
+#guard ((releaseSource (some ("chart.tgz", "web", .null))).splitOn "chart := some (chart ns)").length == 6
+
+#guard (placeInRelease rendered).map namespaceOf == [some "togepi-release-namespace", some "kube-system", none, none, none]
 
 end Tests.Codegen

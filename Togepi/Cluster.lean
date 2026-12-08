@@ -2,6 +2,7 @@ module
 
 public import Togepi.Core.Bundle
 public import Togepi.Admission
+public import Togepi.Core.YamlParse
 
 @[expose] public section
 
@@ -100,9 +101,8 @@ structure Output where
 def Kubeconfig.args (cluster : Kubeconfig) : Array String :=
   (cluster.path.map (#["--kubeconfig", ·])).getD #[] ++ (cluster.context.map (#["--context", ·])).getD #[]
 
-def Kubeconfig.kubectl (cluster : Kubeconfig) (args : Array String) (input : String := "") : IO Output := do
-  let child ← IO.Process.spawn
-    { cmd := "kubectl", args := cluster.args ++ args, stdin := .piped, stdout := .piped, stderr := .piped }
+def spawn (cmd : String) (args : Array String) (input : String := "") : IO Output := do
+  let child ← IO.Process.spawn { cmd, args, stdin := .piped, stdout := .piped, stderr := .piped }
   let stdout ← IO.asTask child.stdout.readToEnd
   let stderr ← IO.asTask child.stderr.readToEnd
   let (stdin, child) ← child.takeStdin
@@ -110,6 +110,9 @@ def Kubeconfig.kubectl (cluster : Kubeconfig) (args : Array String) (input : Str
   stdin.flush
   let exitCode ← child.wait
   return ⟨exitCode, ← IO.ofExcept stdout.get, ← IO.ofExcept stderr.get⟩
+
+def Kubeconfig.kubectl (cluster : Kubeconfig) (args : Array String) (input : String := "") : IO Output :=
+  spawn "kubectl" (cluster.args ++ args) input
 
 def Kubeconfig.run (cluster : Kubeconfig) (args : Array String) (input : String := "") : IO String := do
   let output ← cluster.kubectl args input
@@ -260,6 +263,42 @@ structure Target where
   objects : List AnyObject
   plan : Plan
 
+def Kubeconfig.render (cluster : Kubeconfig) (chart : Chart) : IO (List Json) := do
+  unless ← System.FilePath.pathExists chart.archive do
+    throw <| .userError s!"{chart.archive} is missing: run togepi generate"
+  let args := #["install", chart.release, chart.archive, "--dry-run=server", "--take-ownership", "--output", "json",
+    "--namespace", chart.releaseNamespace, "--values", "-"] ++ (cluster.path.map (#["--kubeconfig", ·])).getD #[]
+    ++ (cluster.context.map (#["--kube-context", ·])).getD #[]
+  let output ← spawn "helm" args (if chart.values == .null then "{}" else chart.values.compress)
+  unless output.exitCode == 0 do
+    throw <| .userError s!"helm install --dry-run=server {chart.release} failed: {output.stderr.trimAsciiEnd}"
+  let release ← IO.ofExcept (Json.parse output.stdout)
+  let hooks := ((release.getObjValAs? (List Json) "hooks").toOption.getD []).filterMap
+    (·.getObjValAs? String "manifest" |>.toOption)
+  let manifests := ((release.getObjValAs? String "manifest").toOption.toList ++ hooks)
+  let documents ← IO.ofExcept (Yaml.parse ("\n---\n".intercalate manifests))
+  return documents.filter (·.getObjVal? "kind" |>.isOk)
+
+def renderedAs (o : AnyObject) (document : Json) : Bool :=
+  let ns := (document.getObjValD "metadata" |>.getObjValAs? String "namespace").toOption
+  ObjectId.ofJson? document |>.any fun id =>
+    id.gvk == o.id.gvk && id.name == o.id.name && (ns.isNone || ns == o.id.ns)
+
+def Kubeconfig.lookup (cluster : Kubeconfig) (objects : List AnyObject) : IO (List AnyObject) := do
+  let charts := (objects.filterMap (·.chart)).foldl (fun seen chart => if seen.contains chart then seen else seen ++ [chart]) []
+  let mut rendered : List (Chart × List Json) := []
+  for chart in charts do
+    rendered := rendered ++ [(chart, ← cluster.render chart)]
+  return objects.map fun o => match o.chart.bind fun chart => (rendered.find? (·.1 == chart)).map (·.2) with
+    | none => o
+    | some documents => match documents.find? (renderedAs o) with
+      | none => o
+      | some document =>
+        let document := match o.id.ns, document.getObjVal? "metadata" with
+          | some ns, .ok metadata => document.setObjVal! "metadata" (metadata.setObjVal! "namespace" ns)
+          | _, _ => document
+        { o with json := document }
+
 def Manifest.targets (manifest : Manifest) (owner : String) (context : Option String) : IO (List Target) := do
   unless validLabelValue owner do
     throw <| .userError s!"{owner} can't be a label value: use at most 63 letters, digits, '-', '_' or '.'"
@@ -269,8 +308,9 @@ def Manifest.targets (manifest : Manifest) (owner : String) (context : Option St
     throw <| .userError "--context only applies to manifests without kubeconfig blocks"
   let fallback : Kubeconfig := { context }
   (if clusters.isEmpty then [none] else clusters).mapM fun cluster => do
-    let members := objects.filter (·.cluster == cluster)
+    let declared := objects.filter (·.cluster == cluster)
     let cluster := cluster.getD fallback
+    let members ← cluster.lookup declared
     return { cluster, objects := members, plan := ← cluster.plan owner members }
 
 def Manifest.named (manifest : Manifest) : Bool := manifest.bundle.objects.any (·.cluster.isSome)
@@ -286,12 +326,15 @@ def Target.diff (target : Target) (owner : String) : IO String := do
   let blocked := (← target.cluster.blockers owner target.objects target.objects).map fun (o, blockers) =>
     (o, blockers.filter (!·.internal))
   let waiting := blocked.filter (!·.2.isEmpty)
-  let skip := target.plan.recreate ++ waiting.map (·.1.id)
+  let absent ← (target.objects.filterMap (·.id.ns)).eraseDups.filterM fun ns =>
+    return (← target.cluster.kubectl #["get", "namespace", ns]).exitCode != 0
+  let created := (target.objects.filter fun o => o.id.ns.any absent.contains).map (·.id)
+  let skip := target.plan.recreate ++ waiting.map (·.1.id) ++ created
   let output ← target.cluster.kubectl ("diff" :: serverSideArgs).toArray (stampedYaml owner target.objects skip)
   unless output.exitCode ≤ 1 do
     throw <| .userError s!"kubectl diff failed on {target.cluster}: {output.stderr.trimAsciiEnd}"
   return output.stdout ++ String.join
-    ((describeWaits waiting).map (· ++ "\n") ++ target.plan.recreate.map (s!"recreate {·}\n")
+    ((describeWaits waiting).map (· ++ "\n") ++ created.map (s!"create {·}\n") ++ target.plan.recreate.map (s!"recreate {·}\n")
       ++ target.plan.prune.map (s!"prune {·}\n"))
 
 def waitTimeout : String := "--timeout=5m"
