@@ -159,6 +159,9 @@ def crdVersion (kind group scope : String) (version : Json) : Except String (Str
     let parameter := if namespaced then "(scope : Namespace)" else "(scope : Unit)"
     emit (structSource kind parameter (str? schema "description") fields (required schema))
     emit s!"instance : Kind {kind} := ⟨⟨{literal group}, {literal name}, {literal kind}⟩⟩\n"
+    let status := ((properties schema).lookup "status").getD .null
+    if ((properties status).lookup "conditions").isSome then
+      emit s!"instance (priority := low) : Readiness {kind} := ⟨some (.condition \"Ready\")⟩\n"
   let ((), state) := (generate.run { names := [kind] })
   return (pascal name, "\n".intercalate state.declarations.toList)
 

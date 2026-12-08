@@ -64,6 +64,9 @@ spec:
               type: object
               properties:
                 ready: {type: boolean}
+                conditions:
+                  type: array
+                  items: {type: object, x-kubernetes-preserve-unknown-fields: true}
     - name: v2beta1
       served: true
       storage: false

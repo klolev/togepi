@@ -46,6 +46,8 @@ instance : ToJson (Widget scope) where
 
 instance : Kind Widget := ⟨⟨"example.com", "v1", "Widget"⟩⟩
 
+instance (priority := low) : Readiness Widget := ⟨some (.condition "Ready")⟩
+
 end Tests.Generated.V1
 
 namespace Tests.Generated.V2beta1

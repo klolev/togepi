@@ -58,3 +58,13 @@ example := Generated.Widgets.bundle { NAMESPACE := "gears" }
 #guard Codegen.literal "a\"b\\c\nd\x01" == "\"a\\\"b\\\\c\\nd\\x01\""
 
 end Tests.Codegen
+
+namespace Tests.Codegen
+
+#guard (widget : AnyObject).readyCheck? == some (.condition "Ready")
+
+instance : Readiness Generated.V1.Widget := ⟨some (.condition "Available")⟩
+
+#guard (widget : AnyObject).readyCheck? == some (.condition "Available")
+
+end Tests.Codegen

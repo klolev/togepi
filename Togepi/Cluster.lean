@@ -297,14 +297,42 @@ def Target.diff (target : Target) (owner : String) : IO String := do
 def waitTimeout : String := "--timeout=5m"
 def waitLimit : Nat := 5 * 60 * 1000
 
+def ReadyCheck.args (check : ReadyCheck) (timeout : String) : Array String :=
+  match check with
+  | .condition name => #["wait", s!"--for=condition={name}", timeout, "-f", "-"]
+  | .jsonPath path value => #["wait", s!"--for=jsonpath={path}={value}", timeout, "-f", "-"]
+  | .rollout => #["rollout", "status", timeout, "-f", "-"]
+
 def Kubeconfig.await (cluster : Kubeconfig) (objects : List AnyObject) : IO String := do
   let checks := (objects.filterMap (·.readyCheck?)).eraseDups
   String.join <$> checks.mapM fun check => do
     let stubs := Json.toYamlDocuments <| (objects.filter (·.readyCheck? == some check)).map (·.id.stub)
-    match check with
-    | .condition name => cluster.run #["wait", s!"--for=condition={name}", waitTimeout, "-f", "-"] stubs
-    | .jsonPath path value => cluster.run #["wait", s!"--for=jsonpath={path}={value}", waitTimeout, "-f", "-"] stubs
-    | .rollout => cluster.run #["rollout", "status", waitTimeout, "-f", "-"] stubs
+    cluster.run (check.args waitTimeout) stubs
+
+def Kubeconfig.ready (cluster : Kubeconfig) (o : AnyObject) : IO Bool := do
+  let some check := o.readyCheck? | return true
+  return (← cluster.kubectl (check.args "--timeout=1s") (Json.toYamlDocuments [o.id.stub])).exitCode == 0
+
+def Kubeconfig.dependencyBlockers (cluster : Kubeconfig) (objects pending : List AnyObject)
+    (blocked : List (AnyObject × List Blocker)) : IO (List (AnyObject × List Blocker)) := do
+  let mut known : List (ObjectId × Bool) := []
+  let mut result := []
+  for (o, blockers) in blocked do
+    let mut waits := blockers
+    for dependency in o.dependsOn do
+      if pending.any (·.id == dependency) then
+        waits := waits ++ [{ reason := s!"{dependency} to be applied", internal := true }]
+        continue
+      let some target := objects.find? (·.id == dependency) | continue
+      let ready ← match known.lookup dependency with
+        | some ready => pure ready
+        | none => do
+          let ready ← cluster.ready target
+          known := (dependency, ready) :: known
+          pure ready
+      unless ready do waits := waits ++ [{ reason := s!"{dependency} to be ready" }]
+    result := result ++ [(o, waits)]
+  return result
 
 def Kubeconfig.applyObjects (cluster : Kubeconfig) (owner : String) (objects : List AnyObject) : IO String :=
   if objects.isEmpty then pure "" else cluster.run ("apply" :: serverSideArgs).toArray (stampedYaml owner objects)
@@ -335,7 +363,8 @@ def Manifest.apply (manifest : Manifest) (owner : String) (context : Option Stri
       for (target, index) in targets.zipIdx do
         let pending := remaining[index]!
         if pending.isEmpty then continue
-        let blocked ← target.cluster.blockers owner target.objects pending
+        let blocked ← target.cluster.dependencyBlockers target.objects pending
+          (← target.cluster.blockers owner target.objects pending)
         let ready := (blocked.filter (·.2.isEmpty)).map (·.1)
         if ready.isEmpty && blocked.all (·.2.all (·.internal)) then
           throw <| .userError <| s!"objects in {target.cluster} wait on each other:\n  " ++

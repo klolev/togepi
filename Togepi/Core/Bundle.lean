@@ -53,6 +53,7 @@ structure AnyObject where
   cluster : Option Kubeconfig := none
   stage : Nat := 0
   readiness : Option ReadyCheck := none
+  dependsOn : List ObjectId := []
 
 def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|> o.id.readiness?
 

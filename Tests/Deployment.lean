@@ -189,3 +189,28 @@ def staged : Manifest := .of do
   [none, some (.jsonPath "{.status.phase}" "Active"), none, some .rollout, some (.jsonPath "{.status.phase}" "Active"), some .rollout]
 
 end Tests.Deployment
+
+namespace Tests.Deployment
+
+def operator : Bundle := .of do
+  role
+  namespaced "operators" (app "operator")
+
+def dependent : Manifest := .of do
+  let operator ← operator
+  namespaced "web" do
+    let config ← config "web"
+    awaitReady config
+    web
+  awaitReady operator
+  namespaced "api" (app "api")
+
+def dependencies (name : String) : List String :=
+  ((dependent.bundle.objects.find? (toString ·.id == name)).map (·.dependsOn.map toString)).getD []
+
+#guard dependencies "Deployment web/web" == ["ConfigMap web/web-config"]
+#guard dependencies "Namespace web" == []
+#guard dependencies "Pod api/api" == ["ClusterRole reader", "Namespace operators", "ConfigMap operators/operator-config", "Pod operators/operator"]
+#guard dependencies "Pod operators/operator" == []
+
+end Tests.Deployment
