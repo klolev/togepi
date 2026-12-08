@@ -3,6 +3,7 @@ open Togepi
 
 namespace Scaffold
 
-def prod : Manifest := { bundle := ⟨[Namespace.object "prod"]⟩ ++ Web.app "prod" }
+def prod : Manifest := .of do
+  namespaced "prod" Web.app
 
 end Scaffold

@@ -39,7 +39,7 @@ def widgets : Manifest := { bundle := Generated.Widgets.bundle { VERSION := "1.2
 error: could not synthesize default value for field 'valid' of 'Togepi.Manifest' using tactics
 ---
 error: invalid bundle:
-duplicate object Namespace widgets
+namespace widgets is declared more than once
 duplicate object Deployment widgets/widget-controller
 -/
 #guard_msgs in

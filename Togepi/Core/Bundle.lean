@@ -18,17 +18,26 @@ structure AnyObject where
   id : ObjectId
   json : Json
   exclusiveClaims : List ObjectId := []
+  declaredIn : Option Namespace := none
 
 instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] :
     CoeOut (Object (N := N) α ns l a) AnyObject :=
-  ⟨fun o => ⟨o.id, toJson o, ExclusiveClaims.exclusiveClaims o.body⟩⟩
+  ⟨fun o => { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body }⟩
+
+def Bundle.declaredNamespaces (objects : List AnyObject) : List Namespace :=
+  (objects.filter (·.id.isNamespace)).map (·.id.name)
 
 def Bundle.undeclaredNamespaces (objects : List AnyObject) : List Namespace :=
-  let declared := Namespace.builtin ++ (objects.filter (·.id.isNamespace)).map (·.id.name)
+  let declared := Namespace.builtin ++ Bundle.declaredNamespaces objects
   ((objects.filterMap (·.id.ns)).filter (!declared.contains ·)).eraseDups
 
+def AnyObject.misplaced (o : AnyObject) : Bool := o.declaredIn.isSome && o.declaredIn != o.id.ns
+
 def Bundle.Valid (objects : List AnyObject) : Prop :=
-  (objects.map (·.id)).Nodup ∧ (objects.flatMap (·.exclusiveClaims)).Nodup ∧ Bundle.undeclaredNamespaces objects = []
+  (objects.map (·.id)).Nodup ∧ (objects.flatMap (·.exclusiveClaims)).Nodup
+    ∧ Bundle.undeclaredNamespaces objects = []
+    ∧ (Bundle.declaredNamespaces objects).filter Namespace.builtin.contains = []
+    ∧ objects.any (·.misplaced) = false
 
 instance : Decidable (Bundle.Valid objects) := by unfold Bundle.Valid; infer_instance
 
@@ -38,8 +47,15 @@ def Bundle.problems (objects : List AnyObject) : List String :=
   let claimProblems := (claims.filter fun c => claims.count c > 1).eraseDups.map fun claim =>
     let users := objects.filter (·.exclusiveClaims.contains claim) |>.map (toString ·.id)
     s!"ReadWriteOnce claim {claim} is mounted by more than one workload: {String.intercalate ", " users}"
-  (ids.filter fun i => ids.count i > 1).eraseDups.map (s!"duplicate object {·}") ++ claimProblems
-    ++ (Bundle.undeclaredNamespaces objects).map fun ns => s!"namespace {ns} is not in the manifest: add Namespace.object \"{ns}\""
+  let duplicate (id : ObjectId) :=
+    if id.isNamespace then s!"namespace {id.name} is declared more than once" else s!"duplicate object {id}"
+  (ids.filter fun i => ids.count i > 1).eraseDups.map duplicate ++ claimProblems
+    ++ (Bundle.undeclaredNamespaces objects).map (fun ns => s!"namespace {ns} is not declared: use namespaced \"{ns}\" do …")
+    ++ ((Bundle.declaredNamespaces objects).filter Namespace.builtin.contains).eraseDups.map
+      (s!"namespace {·} is built in and can't be declared")
+    ++ (objects.filter (·.misplaced)).map fun o =>
+      let place := (o.id.ns.map (s!"in namespace {·}")).getD "cluster-scoped"
+      s!"{o.id} is {place} but declared in namespace {o.declaredIn.getD ""}"
 
 open Lean Elab Tactic Meta
 
@@ -51,6 +67,7 @@ private meta opaque evalProblems (e : Expr) : MetaM (List String)
 
 elab "valid_bundle" : tactic => do
   let objects := (← instantiateMVars (← getMainTarget)).appArg!
+  if objects.hasSyntheticSorry then return ← admitGoal (← getMainGoal)
   unless objects.hasFVar || objects.hasMVar do
     let problems ← evalProblems (mkApp (.const ``Bundle.problems []) objects)
     unless problems.isEmpty do
