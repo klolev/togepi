@@ -123,3 +123,13 @@ error: duplicate keys: MODE
 example : Container "prod" := { image := "nginx", env := { "MODE" := .value "a", "MODE" := .value "b" } }
 
 end Tests.Pod
+
+namespace Tests.Pod
+
+def pathPod : Object (Pod []) "prod" :=
+  { metadata.name := "web", body.spec.containers := { "web" := { image := "nginx" } } }
+
+#guard (toJson { pathPod with metadata.name := "web2" }).compress ==
+  "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web2\",\"namespace\":\"prod\"},\"spec\":{\"containers\":[{\"image\":\"nginx\",\"name\":\"web\"}]}}"
+
+end Tests.Pod

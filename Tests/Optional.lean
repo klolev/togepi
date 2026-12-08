@@ -37,6 +37,15 @@ Note: Inferred this name from the expected resulting type of `.maybe`:
 #guard_msgs in
 example : Option Mode := .maybe
 
+structure Deep where
+  spec : Option Spec := none
+  name : String := "deep"
+  deriving DecidableEq
+
+#guard ({ spec.inner.cidr := "a", spec.count := 2 } : Deep) ==
+  { spec := some { inner := some { cidr := some "a" }, count := some 2 } }
+#guard ({ ({} : Deep) with name := "updated" } : Deep).name == "updated"
+
 end
 
 /--
@@ -59,5 +68,12 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 -/
 #guard_msgs in
 example : Spec := { count := 3 }
+
+/--
+error: invalid {...} notation, structure type expected
+  Option Inner
+-/
+#guard_msgs in
+example : Spec := { inner.cidr := "a" }
 
 end Tests.Optional
