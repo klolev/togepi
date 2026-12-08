@@ -23,18 +23,23 @@ instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims
     CoeOut (Object (N := N) α ns l a) AnyObject :=
   ⟨fun o => ⟨o.id, toJson o, ExclusiveClaims.exclusiveClaims o.body⟩⟩
 
+def Bundle.undeclaredNamespaces (objects : List AnyObject) : List Namespace :=
+  let declared := Namespace.builtin ++ (objects.filter (·.id.isNamespace)).map (·.id.name)
+  ((objects.filterMap (·.id.ns)).filter (!declared.contains ·)).eraseDups
+
 def Bundle.Valid (objects : List AnyObject) : Prop :=
-  (objects.map (·.id)).Nodup ∧ (objects.flatMap (·.exclusiveClaims)).Nodup
+  (objects.map (·.id)).Nodup ∧ (objects.flatMap (·.exclusiveClaims)).Nodup ∧ Bundle.undeclaredNamespaces objects = []
 
 instance : Decidable (Bundle.Valid objects) := by unfold Bundle.Valid; infer_instance
 
 def Bundle.problems (objects : List AnyObject) : List String :=
   let ids := objects.map (·.id)
   let claims := objects.flatMap (·.exclusiveClaims)
-  (ids.filter fun i => ids.count i > 1).eraseDups.map (s!"duplicate object {·}")
-    ++ (claims.filter fun c => claims.count c > 1).eraseDups.map fun claim =>
-      let users := objects.filter (·.exclusiveClaims.contains claim) |>.map (toString ·.id)
-      s!"ReadWriteOnce claim {claim} is mounted by more than one workload: {String.intercalate ", " users}"
+  let claimProblems := (claims.filter fun c => claims.count c > 1).eraseDups.map fun claim =>
+    let users := objects.filter (·.exclusiveClaims.contains claim) |>.map (toString ·.id)
+    s!"ReadWriteOnce claim {claim} is mounted by more than one workload: {String.intercalate ", " users}"
+  (ids.filter fun i => ids.count i > 1).eraseDups.map (s!"duplicate object {·}") ++ claimProblems
+    ++ (Bundle.undeclaredNamespaces objects).map fun ns => s!"namespace {ns} is not in the manifest: add Namespace.object \"{ns}\""
 
 open Lean Elab Tactic Meta
 
@@ -67,6 +72,14 @@ structure Manifest where
 instance : ToJson Manifest where
   toJson m := toJson m.bundle
 
-def Manifest.toYaml (m : Manifest) : String := Json.toYamlDocuments (m.bundle.objects.map (·.json))
+def ObjectId.applyPhase (id : ObjectId) : Nat :=
+  if id.isNamespace then 0
+  else if id.gvk.group == "apiextensions.k8s.io" && id.gvk.kind == "CustomResourceDefinition" then 1
+  else 2
+
+def Manifest.ordered (m : Manifest) : List AnyObject :=
+  m.bundle.objects.mergeSort (·.id.applyPhase ≤ ·.id.applyPhase)
+
+def Manifest.toYaml (m : Manifest) : String := Json.toYamlDocuments (m.ordered.map (·.json))
 
 end Togepi

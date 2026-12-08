@@ -1,9 +1,10 @@
 import Togepi
 import Togepi.Generate
+import Togepi.Cluster
 open Lean Togepi
 
 def usage : String :=
-  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi export <manifest>        print a built Manifest as YAML, e.g. togepi export MyInfra.prod"
+  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi export <manifest>        print a built Manifest as YAML, e.g. togepi export MyInfra.prod\n  togepi diff <manifest>          show what apply would change in the current kubeconfig context\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff and apply take --context <name> to pick a kubeconfig context"
 
 def libraryName (project : String) : String :=
   String.join <| (project.splitOn "-").map fun part => part.capitalize
@@ -88,9 +89,17 @@ unsafe def update (name : String) : IO UInt32 := reporting do
 unsafe def regenerate (name : String) : IO UInt32 := reporting do
   generateVendor (← load Dependencies ``Dependencies name.toName)
 
+unsafe def reconcile (action : Manifest → Cluster → String → IO String) (name : String) (cluster : Cluster) :
+    IO UInt32 := reporting do
+  IO.print (← action (← load Manifest ``Manifest name.toName) cluster name)
+
 unsafe def main : List String → IO UInt32
   | ["init", project] => initProject project
   | ["update", name] => update name
   | ["generate", name] => regenerate name
   | ["export", name] => exportManifest name
+  | ["diff", name] => reconcile Manifest.diff name {}
+  | ["diff", name, "--context", context] => reconcile Manifest.diff name { context }
+  | ["apply", name] => reconcile Manifest.apply name {}
+  | ["apply", name, "--context", context] => reconcile Manifest.apply name { context }
   | _ => do IO.eprintln usage; return 1

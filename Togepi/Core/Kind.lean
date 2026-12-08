@@ -8,6 +8,10 @@ namespace Togepi
 
 abbrev Namespace := String
 
+def Namespace.default : Namespace := "default"
+def Namespace.kubeSystem : Namespace := "kube-system"
+def Namespace.builtin : List Namespace := [Namespace.default, Namespace.kubeSystem]
+
 structure GVK where
   group : String
   version : String
@@ -22,6 +26,8 @@ structure ObjectId where
   name : String
   ns : Option Namespace
   deriving Repr, DecidableEq
+
+def ObjectId.isNamespace (id : ObjectId) : Bool := id.gvk.group == "" && id.gvk.kind == "Namespace"
 
 instance : ToString ObjectId where
   toString i := s!"{i.gvk.kind} {(i.ns.map (· ++ "/")).getD ""}{i.name}"

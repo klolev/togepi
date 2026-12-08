@@ -1,5 +1,6 @@
 module
 
+public import Togepi.K8s.Core.V1.Namespace
 public import Togepi.K8s.Core.V1.ConfigMap
 public import Togepi.K8s.Core.V1.Secret
 public import Togepi.K8s.Core.V1.ServiceAccount

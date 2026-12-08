@@ -27,10 +27,10 @@ def widget : Object Generated.V1.Widget "prod" :=
 #guard (toJson widget).compress ==
   "{\"apiVersion\":\"example.com/v1\",\"kind\":\"Widget\",\"metadata\":{\"name\":\"gear\",\"namespace\":\"prod\"},\"spec\":{\"labels\":{\"color\":\"red\"},\"matrix\":[[1,2],[3]],\"parts\":[{\"count\":12,\"name\":\"tooth\"}],\"port\":8080,\"size\":\"Large\",\"type\":\"spur\"}}"
 
-def widgets : Manifest := { bundle := Generated.Widgets.bundle { VERSION := "1.2.0" } ++ ⟨[widget]⟩ }
+def widgets : Manifest := { bundle := Generated.Widgets.bundle { VERSION := "1.2.0" } ++ ⟨[Namespace.object "prod", widget]⟩ }
 
 #guard widgets.bundle.objects.map (toString ·.id) ==
-  ["Namespace widgets", "Deployment widgets/widget-controller", "Widget prod/gear"]
+  ["Namespace widgets", "Deployment widgets/widget-controller", "Namespace prod", "Widget prod/gear"]
 #guard (Generated.Widgets.bundle { NAMESPACE := "gears", VERSION := "2.0.0" }).objects.map (·.json.compress) ==
   ["{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"gears\"}}",
    "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"widget-controller\",\"namespace\":\"gears\"},\"spec\":{\"replicas\":1,\"template\":{\"spec\":{\"containers\":[{\"image\":\"example.com/widget:2.0.0\",\"name\":\"controller\"}]}}}}"]

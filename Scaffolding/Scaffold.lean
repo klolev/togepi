@@ -3,6 +3,6 @@ open Togepi
 
 namespace Scaffold
 
-def prod : Manifest := { bundle := Web.app "prod" }
+def prod : Manifest := { bundle := ⟨[Namespace.object "prod"]⟩ ++ Web.app "prod" }
 
 end Scaffold

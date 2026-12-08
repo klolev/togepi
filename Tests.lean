@@ -15,3 +15,4 @@ import Tests.Semver
 import Tests.Resolve
 import Tests.Codegen
 import Tests.Optional
+import Tests.Cluster

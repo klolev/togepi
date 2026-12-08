@@ -33,7 +33,7 @@ data:
 kind: ConfigMap
 metadata:
   name: web-config
-  namespace: prod
+  namespace: default
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -48,6 +48,6 @@ rules:
       - get
 -/
 #guard_msgs in
-#eval IO.print ({ bundle := ⟨[config "web" "prod", role]⟩ } : Manifest).toYaml
+#eval IO.print ({ bundle := ⟨[config "web" .default, role]⟩ } : Manifest).toYaml
 
 end Tests.Yaml

@@ -35,4 +35,6 @@ def app (name : String) (ns : Namespace) : Bundle :=
 def role : Object ClusterRole () :=
   { metadata := { name := "reader" }, body := { rules := [{ resources := ["pods"], verbs := ["get"] }] } }
 
+def namespaces : Bundle := ⟨[Namespace.object "prod"]⟩
+
 end Tests

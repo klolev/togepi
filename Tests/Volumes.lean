@@ -152,8 +152,8 @@ error: invalid bundle:
 ReadWriteOnce claim PersistentVolumeClaim prod/data is mounted by more than one workload: Deployment prod/single, Deployment prod/other
 -/
 #guard_msgs in
-example : Manifest := { bundle := ⟨[data "prod", single "prod", single "prod" "other"]⟩ }
+example : Manifest := { bundle := namespaces ++ ⟨[data "prod", single "prod", single "prod" "other"]⟩ }
 
-example : Manifest := { bundle := ⟨[shared "prod", many "prod" 2, many "prod" 2 "more"]⟩ }
+example : Manifest := { bundle := namespaces ++ ⟨[shared "prod", many "prod" 2, many "prod" 2 "more"]⟩ }
 
 end Tests.Volumes
