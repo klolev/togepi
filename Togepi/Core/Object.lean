@@ -48,6 +48,9 @@ def Object.of (α : N → Type) (ns : N) (o : Object α ns) : Object α ns := o
 @[no_expose] def Reference.key [HasKeys α] (r : Reference α ns) (key : Keys.Key (HasKeys.Data α)) : KeyRef α ns :=
   ⟨r.name, key⟩
 
+@[no_expose] def Object.key [HasKeys α] (o : Object α ns l a) (key : Keys.Key (HasKeys.Data α)) : KeyRef α ns :=
+  o.ref.key key
+
 def Reference.id [Scope N] [Kind α] (r : Reference (N := N) α ns) : ObjectId :=
   ⟨Kind.gvk α, r.name, Scope.namespace? ns⟩
 

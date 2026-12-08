@@ -18,7 +18,7 @@ def web (ns : Namespace) : Object (Pod ["http", "metrics"]) ns :=
           "web" := {
             image := "nginx"
             ports := { "http" := 80 }
-            env := { "MODE" := .value "prod", "PASSWORD" := .fromKey ((credentials ns).ref.key .password) }
+            env := { "MODE" := "prod", "PASSWORD" := (credentials ns).key .password }
             volumeMounts := { "/etc/web" := files.asReadOnly } },
           "sidecar" := {
             image := "busybox"
@@ -51,6 +51,23 @@ in the application
 -/
 #guard_msgs in
 example (ns : Namespace) : EnvVar ns := .fromKey ((config "web" "default").ref.key .logLevel)
+
+/-- error: Unknown constant `Tests.AppConfig.Key.nope` -/
+#guard_msgs (substring := true) in
+example : Container "prod" := { image := "nginx", env := { "X" := (config "web" "prod").key .nope } }
+
+/--
+error: Application type mismatch: The argument
+  (config "web" "default").key AppConfig.Key.logLevel
+has type
+  KeyRef (ConfigMap AppConfig) "default"
+but is expected to have type
+  EnvVar "prod"
+in the application
+  ("X", (config "web" "default").key AppConfig.Key.logLevel)
+-/
+#guard_msgs in
+example : Container "prod" := { image := "nginx", env := { "X" := (config "web" "default").key .logLevel } }
 
 /--
 error: Application type mismatch: The argument

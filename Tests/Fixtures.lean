@@ -26,7 +26,7 @@ def config (app : String) (ns : Namespace) : Object (ConfigMap AppConfig) ns :=
 
 def pod (app : String) (cfg : Object (ConfigMap AppConfig) ns) : Object (Pod []) ns :=
   { metadata := { name := app }
-    body := { spec := { containers := { (app) := { image := "nginx", env := { "LOG_LEVEL" := .fromKey (cfg.ref.key .logLevel) } } } } } }
+    body := { spec := { containers := { (app) := { image := "nginx", env := { "LOG_LEVEL" := cfg.key .logLevel } } } } } }
 
 def app (name : String) (ns : Namespace) : Bundle :=
   let cfg := config name ns

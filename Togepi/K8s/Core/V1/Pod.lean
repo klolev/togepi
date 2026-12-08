@@ -32,6 +32,9 @@ structure EnvVar (ns : Namespace) where
     compactObject [("name", toJson ref.name), ("key", toJson (Keys.name ref.key)),
       ("optional", if Keys.optional ref.key then toJson true else .null)])])]⟩
 
+instance : Coe String (EnvVar ns) := ⟨EnvVar.value⟩
+instance [HasKeys α] [KeySource α] : CoeOut (KeyRef α ns) (EnvVar ns) := ⟨EnvVar.fromKey⟩
+
 instance : ToJson (EnvVar ns) := ⟨(·.source)⟩
 
 inductive VolumeSource
