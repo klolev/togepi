@@ -18,3 +18,4 @@ import Tests.Optional
 import Tests.Cluster
 import Tests.Admission
 import Tests.Read
+import Tests.Ado

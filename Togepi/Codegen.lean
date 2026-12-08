@@ -225,7 +225,7 @@ def releaseModule (moduleName : String) (objects : List Json) (lookup : Option (
       s!"def chart (ns : Namespace) : Chart :=\n  \{ archive := {literal archive}, release := {literal release}, releaseNamespace := ns\n    values := (Json.parse {literal values.compress}).toOption.getD .null }\n\n"
     | none => ""
   let json := (Json.arr objects.toArray).compress
-  return s!"import Togepi\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\ndef source : String := {literal json}\n\ndef placed (ns : Namespace) (text : String) : String := text.replace {literal releaseNamespace} ns\n\n{chart}def bundle (ns : Namespace) : Bundle :=\n  let documents := match Json.parse (placed ns source) with\n    | .ok (.arr documents) => documents.toList\n    | _ => []\n  ⟨[\n{",\n".intercalate entries}]⟩\n\ndef release : Namespaced Ready := fun ns => Builder.handle (bundle ns).objects\n\nend {moduleName}\n"
+  return s!"import Togepi\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\ndef source : String := {literal json}\n\ndef placed (ns : Namespace) (text : String) : String := text.replace {literal releaseNamespace} ns\n\n{chart}def bundle (ns : Namespace) : Bundle :=\n  let documents := match Json.parse (placed ns source) with\n    | .ok (.arr documents) => documents.toList\n    | _ => []\n  ⟨[\n{",\n".intercalate entries}]⟩\n\ndef release : Namespaced Unit := fun ns => Builder.emit (bundle ns).objects\n\nend {moduleName}\n"
 
 def bundleModule (moduleName : String) (text : String) (objects : List Json) (substitute : Bool) : Except String String := do
   let entries ← objects.zipIdx.mapM fun (object, index) => objectEntry object index substitute

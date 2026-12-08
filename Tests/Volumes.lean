@@ -22,9 +22,9 @@ def cache (ns : Namespace) : Object PersistentVolumeClaim ns :=
 
 #guard ((toJson (cache "prod")).getObjValD "spec").getObjValD "storageClassName" == "standard"
 
-def storage : Manifest := .of do
+def storage : Manifest := .of ado
   fast
-  namespaced "prod" do
+  namespaced "prod" ado
     data
     cache
 

@@ -14,41 +14,32 @@ structure Declarations where
   waits : List ObjectId := []
   deferred : List Deferred := []
 
-structure Ready where
-  objects : List ObjectId
-  everything : Bool := false
+structure Builder (α : Type) where
+  state : StateM Declarations α
 
-instance : Append Ready := ⟨fun a b => ⟨a.objects ++ b.objects, a.everything || b.everything⟩⟩
+instance : Applicative Builder where
+  pure value := ⟨pure value⟩
+  seq f value := ⟨f.state <*> (value ()).state⟩
 
-abbrev Builder := StateM Declarations
+def Builder.modify (f : Declarations → Declarations) : Builder Unit := ⟨_root_.modify f⟩
 
-def Namespaced (α : Type) : Type := Namespace → Builder α
-
-instance : Monad Namespaced := inferInstanceAs (Monad (ReaderT Namespace Builder))
+def Builder.declarations (builder : Builder Unit) : Declarations := (builder.state.run {}).2
 
 def Builder.emit (objects : List AnyObject) : Builder Unit :=
-  modify fun d => { d with objects := d.objects ++ objects.map fun o =>
+  Builder.modify fun d => { d with objects := d.objects ++ objects.map fun o =>
     { o with stage := o.stage + d.stage, dependsOn := (o.dependsOn ++ d.waits).eraseDups } }
 
-def Builder.bundle (builder : Builder Unit) : Bundle := ⟨(builder.run {}).2.objects⟩
-
-def Builder.defer (read : Read (Builder Unit)) : Builder Unit :=
-  modify fun d => { d with deferred := d.deferred ++ [{ stage := d.stage, waits := d.waits, read := (·.bundle.objects) <$> read }] }
-
-instance : CoeOut (Read (Builder Unit)) (Builder Unit) := ⟨Builder.defer⟩
+def Builder.bundle (builder : Builder Unit) : Bundle := ⟨builder.declarations.objects⟩
 
 def Bundle.of (builder : Builder Unit) : Bundle := builder.bundle
 
-def Builder.handle (objects : List AnyObject) : Builder Ready := do
-  Builder.emit objects
-  return { objects := objects.map (·.id) }
+def Builder.defer (read : Read (Builder Unit)) : Builder Unit :=
+  Builder.modify fun d =>
+    { d with deferred := d.deferred ++
+      [{ stage := d.stage, waits := d.waits, cluster := none, read := (fun body => (body.declarations.objects, body.declarations.deferred)) <$> read }] }
 
-instance : CoeOut Bundle (Builder Ready) := ⟨(Builder.handle ·.objects)⟩
-
-instance : Coe (Builder Ready) (Builder Unit) := ⟨Functor.discard⟩
-
-instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] :
-    CoeOut (Object (N := N) α ns l a) (Builder Ready) := ⟨(Builder.handle [·])⟩
+def Builder.waitFor (objects : List ObjectId) : Builder Unit :=
+  Builder.modify fun d => { d with waits := (d.waits ++ objects).eraseDups }
 
 instance : Coe Bundle (Builder Unit) := ⟨(Builder.emit ·.objects)⟩
 
@@ -58,74 +49,88 @@ instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims
 def Builder.emitIn (ns : Namespace) (objects : List AnyObject) : Builder Unit :=
   Builder.emit (objects.map fun o => { o with declaredIn := o.declaredIn <|> some ns })
 
+def Namespaced (α : Type) : Type := Namespace → Builder α
+
+instance : Applicative Namespaced where
+  pure value := fun _ => pure value
+  seq f value := fun ns => f ns <*> value () ns
+
 instance [Kind α] [∀ ns, ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] :
     CoeOut ((ns : Namespace) → Object α ns l a) (Namespaced Unit) := ⟨fun f ns => Builder.emitIn ns [f ns]⟩
 
 instance : Coe (Namespace → Bundle) (Namespaced Unit) := ⟨fun f ns => Builder.emitIn ns (f ns).objects⟩
 
-instance [Kind α] [∀ ns, ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] :
-    CoeOut ((ns : Namespace) → Object α ns l a) (Namespaced Ready) :=
-  ⟨fun f ns => do Builder.emitIn ns [f ns]; return { objects := [(f ns).id] }⟩
-
-instance : CoeOut (Namespace → Bundle) (Namespaced Ready) :=
-  ⟨fun f ns => do Builder.emitIn ns (f ns).objects; return { objects := (f ns).objects.map (·.id) }⟩
-
-instance : Coe (Namespaced Ready) (Namespaced Unit) := ⟨fun body ns => discard (body ns)⟩
-
-def namespaced (ns : Namespace) (body : Namespaced Unit) : Builder Unit := do
-  unless Namespace.builtin.contains ns do Builder.emit [Namespace.object ns]
+def namespaced (ns : Namespace) (body : Namespaced Unit) : Builder Unit := ⟨do
+  unless Namespace.builtin.contains ns do (Builder.emit [Namespace.object ns]).state
   let waits := (← get).waits
-  body ns
-  modify ({ · with waits })
+  (body ns).state
+  modify ({ · with waits })⟩
 
 structure Fleet (α : Type) where
   builder : Builder α
 
-instance : Monad Fleet where
+instance : Applicative Fleet where
   pure value := ⟨pure value⟩
-  bind fleet next := ⟨fleet.builder >>= (next · |>.builder)⟩
+  seq f value := ⟨f.builder <*> (value ()).builder⟩
 
 instance : Coe (Builder Unit) (Fleet Unit) := ⟨Fleet.mk⟩
-
-instance : Coe (Builder Ready) (Fleet Ready) := ⟨Fleet.mk⟩
 
 instance : Coe Bundle (Fleet Unit) := ⟨(⟨Builder.emit ·.objects⟩)⟩
 
 instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] :
     CoeOut (Object (N := N) α ns l a) (Fleet Unit) := ⟨(⟨Builder.emit [·]⟩)⟩
 
-instance : CoeOut Bundle (Fleet Ready) := ⟨(⟨Builder.handle ·.objects⟩)⟩
+class Handle (c : Type) where
+  ready : c → List ObjectId
 
-instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] :
-    CoeOut (Object (N := N) α ns l a) (Fleet Ready) := ⟨(⟨Builder.handle [·]⟩)⟩
+instance : Handle Bundle := ⟨(·.objects.map (·.id))⟩
 
-class AwaitReady (m : Type → Type) where
-  barrier : m Unit
-  waitFor : Ready → m Unit
+instance [Scope N] [Kind α] : Handle (Object (N := N) α ns l a) := ⟨([·.id])⟩
 
-instance : AwaitReady Builder where
-  barrier := modify fun d => { d with stage := d.stage + 1 }
-  waitFor ready := modify fun d => { d with waits := (d.waits ++ ready.objects).eraseDups }
+instance : Handle (Builder Unit) := ⟨(·.declarations.objects.map (·.id))⟩
 
-instance : AwaitReady Namespaced := ⟨fun _ => AwaitReady.barrier, fun ready _ => AwaitReady.waitFor ready⟩
-instance : AwaitReady Fleet := ⟨⟨AwaitReady.barrier⟩, fun ready => ⟨AwaitReady.waitFor ready⟩⟩
+instance : Handle (Fleet Unit) := ⟨(Handle.ready ·.builder)⟩
 
-def awaitReady [AwaitReady m] (ready : Ready := { objects := [], everything := true }) : m Unit :=
-  if ready.everything then AwaitReady.barrier else AwaitReady.waitFor ready
+class NamespacedHandle (c : Type) where
+  ready : Namespace → c → List ObjectId
 
-instance : CoeOut (Read (Fleet Unit)) (Fleet Unit) := ⟨fun read => ⟨Builder.defer ((·.builder) <$> read)⟩⟩
+instance [Handle c] : NamespacedHandle c := ⟨fun _ => Handle.ready⟩
+
+instance : NamespacedHandle (Namespace → Bundle) := ⟨fun ns f => Handle.ready (f ns)⟩
+
+instance [Kind α] : NamespacedHandle ((ns : Namespace) → Object α ns l a) := ⟨fun ns f => [(f ns).id]⟩
+
+instance : NamespacedHandle (Namespaced Unit) := ⟨fun ns body => Handle.ready (body ns)⟩
+
+structure Everything where
+
+class AwaitReady (c : Type) (m : Type → Type) where
+  awaitReady : c → m Unit
+
+def Builder.barrier : Builder Unit := Builder.modify fun d => { d with stage := d.stage + 1 }
+
+instance : AwaitReady Everything Builder := ⟨fun _ => Builder.barrier⟩
+instance [Handle c] : AwaitReady c Builder := ⟨(Builder.waitFor <| Handle.ready ·)⟩
+instance : AwaitReady Everything Namespaced := ⟨fun _ _ => Builder.barrier⟩
+instance [NamespacedHandle c] : AwaitReady c Namespaced := ⟨fun c ns => Builder.waitFor (NamespacedHandle.ready ns c)⟩
+instance : AwaitReady Everything Fleet := ⟨fun _ => ⟨Builder.barrier⟩⟩
+instance [Handle c] : AwaitReady c Fleet := ⟨fun c => ⟨Builder.waitFor (Handle.ready c)⟩⟩
+
+def awaitReady [AwaitReady c m] (component : c := by exact Everything.mk) : m Unit := AwaitReady.awaitReady component
+
+instance : Defer Read Builder := ⟨Builder.defer⟩
+instance : Defer Read Namespaced := ⟨fun read ns => Builder.defer ((· ns) <$> read)⟩
+instance : Defer Read Fleet := ⟨fun read => ⟨Builder.defer ((·.builder) <$> read)⟩⟩
 
 def kubeconfig (cluster : Kubeconfig) (body : Builder Unit) : Fleet Unit :=
-  let declared : Declarations := (body.run {}).2
-  let place (objects : List AnyObject) : List AnyObject := objects.map ({ · with cluster := some cluster })
-  ⟨do
-    Builder.emit (place declared.objects)
-    modify fun (d : Declarations) => { d with deferred := d.deferred ++ declared.deferred.map fun (deferred : Deferred) =>
-      { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits, read := place <$> deferred.read } }⟩
+  let declared := body.declarations
+  ⟨Builder.emit (declared.objects.map ({ · with cluster := some cluster })) *> Builder.modify fun d =>
+    { d with deferred := d.deferred ++ declared.deferred.map fun deferred =>
+      { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits, cluster := some cluster } }⟩
 
 def Manifest.of (fleet : Fleet Unit) (valid : Bundle.Valid fleet.builder.bundle.objects := by valid_bundle)
-    (checked : Deferred.Checked fleet.builder.bundle.objects (fleet.builder.run {}).2.deferred := by valid_reads) :
+    (checked : Deferred.Checked fleet.builder.bundle.objects fleet.builder.declarations.deferred := by valid_reads) :
     Manifest :=
-  ⟨fleet.builder.bundle, (fleet.builder.run {}).2.deferred, valid, checked⟩
+  ⟨fleet.builder.bundle, fleet.builder.declarations.deferred, valid, checked⟩
 
 end Togepi

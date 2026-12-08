@@ -26,12 +26,11 @@ def live (present : List (ObjectId × Json)) (object : LiveObject) : Option Json
 def mirrored (keys : CsiKeys) : Object (Secret CsiKeys) "kube-system" :=
   { metadata.name := "rook-csi-rbd-node", body.data := keys }
 
-def tenant : Fleet Unit := do
+def tenant : Fleet Unit := ado
   kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  ado
-    let access ← mgmt.read tenantAccess
-    let node ← mgmt.read rookNode
-    return kubeconfig (.ofContents "tenant-a" access.value) (mirrored node)
+  let access ← mgmt.read tenantAccess
+  let node ← mgmt.read rookNode
+  kubeconfig (.ofContents "tenant-a" access.value) (mirrored node)
 
 def manifest : Manifest := .of tenant
 
@@ -40,7 +39,7 @@ def manifest : Manifest := .of tenant
   ["Secret tenants/tenant-a-kubeconfig in mgmt", "Secret rook-ceph/rook-csi-rbd-node in mgmt"]
 
 def resolved (present : List (ObjectId × Json)) : Option (List AnyObject) :=
-  manifest.deferred.head?.bind (·.resolve (live present))
+  manifest.deferred.head?.bind (·.resolve (live present) |>.map (·.1))
 
 #guard (resolved []).isNone
 #guard (resolved [(tenantAccess.id, secretJson [("value", "apiVersion: v1")])]).isNone
@@ -63,7 +62,7 @@ def optional : Read String := ado
 #guard optional.run (live []) == some "absent"
 #guard optional.run (live complete) == some "csi"
 
-/-- error: `access` comes from an earlier `←` in this ado block, so it can only be used in the final `pure` -/
+/-- error: `access` comes from an earlier `←` in this ado block, so it can't decide what is read -/
 #guard_msgs in
 example : Read String := ado
   let access ← mgmt.read tenantAccess
@@ -77,15 +76,14 @@ def capiConfig (keys : CsiKeys) (ns : Namespace) : Object (ConfigMap StringMap) 
   { metadata.name := "capi-config", body.data := { "user" := keys.userID } }
 
 #guard_msgs in
-def bothBranches : Manifest := .of do
+def bothBranches : Manifest := .of ado
   kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  ado
-    let node ← mgmt.read? rookNode
-    return kubeconfig mgmt do
-      namespaced "storage" do
-        match node with
-        | some keys => capiConfig keys
-        | none => tenantNote "absent"
+  let node ← mgmt.read? rookNode
+  kubeconfig mgmt ado
+    namespaced "storage" ado
+      match node with
+      | some keys => capiConfig keys
+      | none => tenantNote "absent"
 
 /--
 error: could not synthesize default value for parameter 'checked' using tactics
@@ -94,24 +92,22 @@ error: invalid bundle once its reads resolve:
 duplicate object ConfigMap tenants/capi-config in mgmt
 -/
 #guard_msgs in
-example : Manifest := .of do
+example : Manifest := .of ado
   kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  ado
-    let node ← mgmt.read rookNode
-    return kubeconfig mgmt (capiConfig node "tenants")
+  let node ← mgmt.read rookNode
+  kubeconfig mgmt (capiConfig node "tenants")
 
 /--
 error: could not synthesize default value for parameter 'checked' using tactics
 ---
 error: invalid bundle once its reads resolve:
-namespace csi is not declared in tenant-a: use namespaced "csi" do …
+namespace csi is not declared in tenant-a: use namespaced "csi" ado …
 -/
 #guard_msgs in
-example : Manifest := .of do
+example : Manifest := .of ado
   kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  ado
-    let access ← mgmt.read tenantAccess
-    return kubeconfig (.ofContents "tenant-a" access.value) (tenantNote "storage" "csi")
+  let access ← mgmt.read tenantAccess
+  kubeconfig (.ofContents "tenant-a" access.value) (tenantNote "storage" "csi")
 
 /--
 error: could not synthesize default value for parameter 'checked' using tactics
@@ -119,11 +115,10 @@ error: could not synthesize default value for parameter 'checked' using tactics
 error: an object's id, namespace or cluster depends on what is read from Secret rook-ceph/rook-csi-rbd-node in mgmt
 -/
 #guard_msgs in
-example : Manifest := .of do
+example : Manifest := .of ado
   kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  ado
-    let node ← mgmt.read rookNode
-    return kubeconfig mgmt (namespaced "tenants" (tenantNote node.userID))
+  let node ← mgmt.read rookNode
+  kubeconfig mgmt (namespaced "tenants" (tenantNote node.userID))
 
 /--
 error: could not synthesize default value for parameter 'checked' using tactics
@@ -133,13 +128,81 @@ namespace tenants is declared more than once in mgmt
 duplicate object ConfigMap tenants/capi-config in mgmt
 -/
 #guard_msgs in
-example : Manifest := .of do
+example : Manifest := .of ado
   kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  ado
-    let node ← mgmt.read? rookNode
-    return kubeconfig mgmt do
-      match node with
-      | some _ => namespaced "tenants" (config "capi")
-      | none => pure ()
+  let node ← mgmt.read? rookNode
+  kubeconfig mgmt ado
+    match node with
+    | some _ => namespaced "tenants" (config "capi")
+    | none => pure ()
+
+def tenantSettings : Reference (Secret Access) "kube-system" := .existing "tenant-settings"
+
+def settingsNote (settings : Access) (ns : Namespace) : Object (ConfigMap StringMap) ns :=
+  { metadata.name := "settings", body.data := { "value" := settings.value } }
+
+def firstAgain (settings : Access) (ns : Namespace) : Object (ConfigMap StringMap) ns :=
+  { metadata.name := "first", body.data := { "value" := settings.value } }
+
+def nested : Manifest := .of ado
+  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  let access ← mgmt.read tenantAccess
+  let tenant := Kubeconfig.ofContents "tenant-a" access.value
+  kubeconfig tenant ado
+    namespaced "csi" (tenantNote "first")
+    let settings ← tenant.read tenantSettings
+    namespaced "settings" (settingsNote settings)
+
+def settingsId : ObjectId := tenantSettings.id
+
+def nestedLive (object : LiveObject) : Option Json :=
+  if object.id == tenantAccess.id && object.cluster == mgmt then some (secretJson [("value", "apiVersion: v1")])
+  else if object.id == settingsId && object.cluster == .ofContents "tenant-a" "apiVersion: v1" then
+    some (secretJson [("value", "on")])
+  else none
+
+def nestedRound : Option (List String × List Deferred) := do
+  let outer ← nested.deferred.head?
+  let (objects, inner) ← outer.resolve nestedLive
+  return (objects.map (toString ·.id), inner)
+
+#guard nestedRound.any (·.1 == ["Namespace csi", "ConfigMap csi/first"])
+#guard nestedRound.any fun (_, inner) => inner.map (·.cluster) == [some (.ofContents "tenant-a" "apiVersion: v1")]
+#guard (do
+    let (_, inner) ← nestedRound
+    let (objects, _) ← (← inner.head?).resolve nestedLive
+    return objects.map fun o => (toString o.id, o.cluster.map toString)) ==
+  some [("Namespace settings", some "tenant-a"), ("ConfigMap settings/settings", some "tenant-a")]
+
+/--
+error: could not synthesize default value for parameter 'checked' using tactics
+---
+error: invalid bundle once its reads resolve:
+duplicate object ConfigMap csi/first in tenant-a
+-/
+#guard_msgs in
+example : Manifest := .of ado
+  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  let access ← mgmt.read tenantAccess
+  let tenant := Kubeconfig.ofContents "tenant-a" access.value
+  kubeconfig tenant ado
+    namespaced "csi" (tenantNote "first")
+    let settings ← tenant.read tenantSettings
+    namespaced "settings" (settingsNote settings)
+    firstAgain settings "csi"
+
+/--
+error: could not synthesize default value for parameter 'checked' using tactics
+---
+error: an object's id, namespace or cluster depends on what is read from Secret kube-system/tenant-settings in tenant-a
+-/
+#guard_msgs in
+example : Manifest := .of ado
+  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  let access ← mgmt.read tenantAccess
+  let tenant := Kubeconfig.ofContents "tenant-a" access.value
+  kubeconfig tenant ado
+    let settings ← tenant.read tenantSettings
+    namespaced "csi" (tenantNote settings.value)
 
 end Tests.Read

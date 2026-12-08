@@ -56,6 +56,8 @@ structure LiveObject where
 
 instance : ToString LiveObject := ⟨fun live => s!"{live.id} in {live.cluster}"⟩
 
+def LiveObject.identity (live : LiveObject) : LiveObject := { live with cluster := { live.cluster with contents := none } }
+
 structure Read (α : Type) where
   reads : List LiveObject
   run : (LiveObject → Option Json) → Option α
@@ -166,7 +168,7 @@ def Bundle.problems (objects : List AnyObject) : List String :=
   (keys.filter fun k => keys.count k > 1).eraseDups.map duplicate
     ++ (claims.filter fun c => claims.count c > 1).eraseDups.map claimProblem
     ++ (Bundle.undeclaredNamespaces objects).map (fun (cluster, ns) =>
-      s!"namespace {ns} is not declared{clusterSuffix cluster}: use namespaced \"{ns}\" do …")
+      s!"namespace {ns} is not declared{clusterSuffix cluster}: use namespaced \"{ns}\" ado …")
     ++ ((Bundle.declaredNamespaces objects).filter Namespace.builtin.contains).eraseDups.map
       (s!"namespace {·} is built in and can't be declared")
     ++ (objects.filter (·.misplaced)).map (fun o =>
@@ -202,11 +204,20 @@ instance : ToJson Bundle where
 structure Deferred where
   stage : Nat
   waits : List ObjectId
-  read : Read (List AnyObject)
+  cluster : Option Kubeconfig
+  read : Read (List AnyObject × List Deferred)
 
-def Deferred.resolve (deferred : Deferred) (lookup : LiveObject → Option Json) : Option (List AnyObject) :=
-  (deferred.read.run lookup).map (·.map fun o =>
-    { o with stage := o.stage + deferred.stage, dependsOn := (o.dependsOn ++ deferred.waits).eraseDups })
+def Deferred.expand (deferred : Deferred) (declared : List AnyObject × List Deferred) : List AnyObject × List Deferred :=
+  let placeObject (o : AnyObject) : AnyObject :=
+    { o with stage := o.stage + deferred.stage, dependsOn := (o.dependsOn ++ deferred.waits).eraseDups,
+             cluster := o.cluster <|> deferred.cluster }
+  let placeNested (nested : Deferred) : Deferred :=
+    { nested with stage := nested.stage + deferred.stage, waits := nested.waits ++ deferred.waits,
+                  cluster := nested.cluster <|> deferred.cluster }
+  (declared.1.map placeObject, declared.2.map placeNested)
+
+def Deferred.resolve (deferred : Deferred) (lookup : LiveObject → Option Json) : Option (List AnyObject × List Deferred) :=
+  deferred.expand <$> deferred.read.run lookup
 
 def Kubeconfig.identity (cluster : Kubeconfig) : Kubeconfig := { cluster with contents := none }
 
@@ -221,11 +232,6 @@ private meta unsafe def evalStringsUnsafe (e : Expr) : MetaM (List String) :=
 
 @[implemented_by evalStringsUnsafe]
 private meta opaque evalStrings (e : Expr) : MetaM (List String)
-
-meta def describeRead (leaf : Expr) : MetaM String := do
-  let reads ← mkAppM ``Read.reads #[leaf]
-  let described ← evalStrings (← mkAppM ``List.map #[← mkAppOptM ``toString #[some (.const ``LiveObject []), none], reads])
-  return ", ".intercalate described
 
 meta def readLeaf (read : Expr) : Bool :=
   read.isAppOf ``Kubeconfig.read || read.isAppOf ``Kubeconfig.read?
@@ -251,6 +257,25 @@ meta partial def interpretRead (valueOf : Expr → MetaM Expr) (read : Expr) : M
   | some ``Read.seq => return (mkApp (← interpretRead valueOf arguments[arguments.size - 2]!)
       (← interpretRead valueOf (mkApp arguments.back! (.const ``Unit.unit [])).headBeta)).headBeta
   | _ => throwError "togepi can't check this read at compile time:{indentExpr read}"
+
+meta partial def closed (unknown : FVarId → Bool) (e : Expr) : MetaM (Option Expr) := do
+  let e ← instantiateMVars e
+  unless e.hasAnyFVar unknown do return some e
+  let reduced ← whnf e
+  unless reduced.hasAnyFVar unknown do return some reduced
+  let .const name _ := reduced.getAppFn | return none
+  unless (← getEnv).isConstructor name do return none
+  let mut arguments := #[]
+  for argument in reduced.getAppArgs do
+    let some argument ← closed unknown argument | return none
+    arguments := arguments.push argument
+  return some (mkAppN reduced.getAppFn arguments)
+
+meta def describeRead (leaf : Expr) : MetaM String := do
+  let reads ← mkAppM ``List.map #[.const ``LiveObject.identity [], ← mkAppM ``Read.reads #[leaf]]
+  let some reads ← withTransparency .all (closed (fun _ => true) reads) | return "a read"
+  let described ← evalStrings (← mkAppM ``List.map #[← mkAppOptM ``toString #[some (.const ``LiveObject []), none], reads])
+  return ", ".intercalate described
 
 meta partial def closedShape (unknowns : Array (Expr × Expr)) (e : Expr) : MetaM Expr := do
   let mentions (e : Expr) := unknowns.filter fun (value, _) => e.containsFVar value.fvarId!
@@ -287,26 +312,34 @@ meta def readOutcomes (leaves : List Expr) (k : List (Expr × Expr) → Array (E
         withLocalDeclD `read type fun value => go rest ((leaf, value) :: assigned) (unknowns.push (value, leaf))
   go leaves [] #[]
 
+meta partial def checkDeferred (static : Expr) (shapes : List Expr) (unknowns : Array (Expr × Expr)) :
+    List Expr → MetaM Unit
+  | [] => do
+    let all ← shapes.foldlM (fun all more => mkAppM ``List.append #[all, more])
+      (← mkAppM ``List.map #[.const ``AnyObject.shape [], static])
+    let problems ← evalProblems (mkApp (.const ``Bundle.problems []) all)
+    unless problems.isEmpty do
+      throwError "invalid bundle once its reads resolve:\n{String.intercalate "\n" problems}"
+  | entry :: rest => do
+    let read ← mkAppM ``Deferred.read #[entry]
+    let leaves := (← readLeaves read).eraseDups
+    readOutcomes leaves fun assigned fresh => do
+      let valueOf (leaf : Expr) : MetaM Expr := do
+        let some (_, value) := assigned.find? fun (candidate, _) => candidate == leaf
+          | throwError "unexpected read:{indentExpr leaf}"
+        return value
+      let expanded ← mkAppM ``Deferred.expand #[entry, ← interpretRead valueOf read]
+      let unknowns := unknowns ++ fresh
+      let objects ← closedShape unknowns
+        (← mkAppM ``List.map #[.const ``AnyObject.shape [], ← mkAppM ``Prod.fst #[expanded]])
+      let nested ← listElements (← mkAppM ``Prod.snd #[expanded])
+      checkDeferred static (shapes ++ [objects]) unknowns (rest ++ nested)
+
 elab "valid_reads" : tactic => do
   let target ← instantiateMVars (← getMainTarget)
   if target.hasSyntheticSorry then return ← admitGoal (← getMainGoal)
-  let static := target.appFn!.appArg!
   let deferred ← listElements target.appArg!
-  unless deferred.isEmpty do
-    let staticShapes ← mkAppM ``List.map #[.const ``AnyObject.shape [], static]
-    for entry in deferred do
-      let read ← mkAppM ``Deferred.read #[entry]
-      let leaves := (← readLeaves read).eraseDups
-      readOutcomes leaves fun assigned unknowns => do
-        let valueOf (leaf : Expr) : MetaM Expr := do
-          let some (_, value) := assigned.find? fun (candidate, _) => candidate == leaf
-            | throwError "unexpected read:{indentExpr leaf}"
-          return value
-        let objects ← interpretRead valueOf read
-        let shapes ← closedShape unknowns (← mkAppM ``List.map #[.const ``AnyObject.shape [], objects])
-        let problems ← evalProblems (mkApp (.const ``Bundle.problems []) (← mkAppM ``List.append #[staticShapes, shapes]))
-        unless problems.isEmpty do
-          throwError "invalid bundle once its reads resolve:\n{String.intercalate "\n" problems}"
+  unless deferred.isEmpty do checkDeferred target.appFn!.appArg! [] #[] deferred
   evalTactic (← `(tactic| trivial))
 
 structure Manifest where

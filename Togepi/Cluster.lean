@@ -336,18 +336,28 @@ structure Resolution where
   waiting : List String
 
 def Manifest.resolve (manifest : Manifest) : IO Resolution := do
-  let reads := (manifest.deferred.flatMap (·.read.reads)).eraseDups
-  let fetched ← reads.mapM fun live => return (live, ← live.cluster.fetch live.id)
-  let lookup (live : LiveObject) := (fetched.find? (·.1 == live)).bind (·.2)
+  let mut fetched : List (LiveObject × Option Json) := []
   let mut objects := manifest.bundle.objects
-  let mut waiting := []
-  for deferred in manifest.deferred do
-    match deferred.resolve lookup with
-    | some resolved => objects := objects ++ resolved
-    | none =>
-      let absent := deferred.read.reads.filter (lookup · |>.isNone)
-      waiting := waiting ++ if absent.isEmpty then deferred.read.reads.map (s!"{·} to have the expected contents")
-        else absent.map toString
+  let mut pending := manifest.deferred
+  let mut progressed := true
+  while progressed do
+    progressed := false
+    let mut waiting := []
+    for deferred in pending do
+      for live in deferred.read.reads do
+        unless fetched.any (·.1 == live) do fetched := fetched ++ [(live, ← live.cluster.fetch live.id)]
+      let known := fetched
+      match deferred.resolve fun live => (known.find? (·.1 == live)).bind (·.2) with
+      | some (resolved, nested) =>
+        objects := objects ++ resolved
+        waiting := waiting ++ nested
+        progressed := true
+      | none => waiting := waiting ++ [deferred]
+    pending := waiting
+  let lookup (live : LiveObject) := (fetched.find? (·.1 == live)).bind (·.2)
+  let waiting := pending.flatMap fun deferred =>
+    let absent := deferred.read.reads.filter (lookup · |>.isNone)
+    if absent.isEmpty then deferred.read.reads.map (s!"{·} to have the expected contents") else absent.map toString
   let problems := Bundle.problems objects
   unless problems.isEmpty do
     throw <| .userError s!"invalid manifest once its reads resolved:\n{"\n".intercalate problems}"

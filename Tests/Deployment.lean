@@ -171,15 +171,15 @@ end Tests.Deployment
 
 namespace Tests.Deployment
 
-def staged : Manifest := .of do
-  kubeconfig "eu" do
+def staged : Manifest := .of ado
+  kubeconfig "eu" ado
     role
-    namespaced "web" do
+    namespaced "web" ado
       config "web"
       awaitReady
       web
   awaitReady
-  kubeconfig "us" do
+  kubeconfig "us" ado
     namespaced "web" web
 
 #guard staged.ordered.map (fun o => (toString o.id, o.stage)) ==
@@ -192,15 +192,15 @@ end Tests.Deployment
 
 namespace Tests.Deployment
 
-def operator : Bundle := .of do
+def operator : Bundle := .of ado
   role
   namespaced "operators" (app "operator")
 
-def dependent : Manifest := .of do
-  let operator ← operator
-  namespaced "web" do
-    let config ← config "web"
-    awaitReady config
+def dependent : Manifest := .of ado
+  operator
+  namespaced "web" ado
+    config "web"
+    awaitReady (config "web")
     web
   awaitReady operator
   namespaced "api" (app "api")
@@ -217,23 +217,22 @@ end Tests.Deployment
 
 namespace Tests.Deployment
 
-def foundations : Builder Ready := do
-  let reader ← role
+def foundations : Builder Unit := ado
+  role
   namespaced "operators" (app "operator")
-  return reader
 
-def layered : Manifest := .of do
-  kubeconfig "mgmt" do
-    let foundations ← foundations
-    awaitReady foundations
+def layered : Manifest := .of ado
+  kubeconfig "mgmt" ado
+    foundations
+    awaitReady role
     namespaced "api" (app "api")
 
-def single : Manifest := .of do
-  let foundations ← foundations
-  awaitReady foundations
+def single : Manifest := .of ado
+  foundations
+  awaitReady role
   namespaced "api" (app "api")
 
-def plain : Manifest := .of do
+def plain : Manifest := .of ado
   foundations
   namespaced "api" (app "api")
 
