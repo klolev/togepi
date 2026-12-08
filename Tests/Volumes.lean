@@ -3,8 +3,30 @@ open Lean Togepi Tests
 
 namespace Tests.Volumes
 
+def fast : Object StorageClass () :=
+  { metadata.name := "fast"
+    body := { provisioner := "ebs.csi.aws.com", parameters := { "type" := "gp3" }, reclaimPolicy := some .retain,
+              volumeBindingMode := some .waitForFirstConsumer, allowVolumeExpansion := some true } }
+
+#guard (toJson fast).compress ==
+  "{\"allowVolumeExpansion\":true,\"apiVersion\":\"storage.k8s.io/v1\",\"kind\":\"StorageClass\",\"metadata\":{\"name\":\"fast\"},\"parameters\":{\"type\":\"gp3\"},\"provisioner\":\"ebs.csi.aws.com\",\"reclaimPolicy\":\"Retain\",\"volumeBindingMode\":\"WaitForFirstConsumer\"}"
+
+#guard (toJson ({ metadata.name := "local", body.provisioner := "rancher.io/local-path" } : Object StorageClass ())).compress ==
+  "{\"apiVersion\":\"storage.k8s.io/v1\",\"kind\":\"StorageClass\",\"metadata\":{\"name\":\"local\"},\"provisioner\":\"rancher.io/local-path\"}"
+
 def data (ns : Namespace) : Object PersistentVolumeClaim ns :=
-  { metadata := { name := "data" }, body := { storage := "10Gi", storageClassName := some "fast" } }
+  { metadata := { name := "data" }, body := { storage := "10Gi", storageClass := fast.ref } }
+
+def cache (ns : Namespace) : Object PersistentVolumeClaim ns :=
+  { metadata := { name := "cache" }, body := { storage := "1Gi", storageClass := some (.existing "standard") } }
+
+#guard ((toJson (cache "prod")).getObjValD "spec").getObjValD "storageClassName" == "standard"
+
+def storage : Manifest := .of do
+  fast
+  namespaced "prod" do
+    data
+    cache
 
 def shared (ns : Namespace) : Object PersistentVolumeClaim ns :=
   { metadata := { name := "shared" }, body := { storage := "1Gi", accessModes := [.readWriteMany] } }

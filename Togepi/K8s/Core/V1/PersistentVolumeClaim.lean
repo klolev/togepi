@@ -1,6 +1,6 @@
 module
 
-public import Togepi.Core
+public import Togepi.K8s.Storage.V1.StorageClass
 
 @[expose] public section
 
@@ -29,7 +29,7 @@ def AccessMode.exclusive : AccessMode → Bool
 structure ClaimSpec where
   storage : String
   accessModes : List AccessMode := [.readWriteOnce]
-  storageClassName : Option String := none
+  storageClass : Option (Reference StorageClass ()) := none
 
 def ClaimSpec.exclusive (s : ClaimSpec) : Bool := s.accessModes.all (·.exclusive)
 
@@ -37,7 +37,7 @@ instance : ToJson ClaimSpec where
   toJson s := compactObject
     [ ("accessModes", toJson s.accessModes)
     , ("resources", Json.mkObj [("requests", Json.mkObj [("storage", toJson s.storage)])])
-    , ("storageClassName", toJson s.storageClassName) ]
+    , ("storageClassName", toJson (s.storageClass.map (·.name))) ]
 
 structure PersistentVolumeClaim (ns : Namespace) extends ClaimSpec
 

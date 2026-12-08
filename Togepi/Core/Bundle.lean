@@ -19,10 +19,13 @@ structure AnyObject where
   json : Json
   exclusiveClaims : List ObjectId := []
   declaredIn : Option Namespace := none
+  recreateOnChange : Bool := false
 
 instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] :
     CoeOut (Object (N := N) α ns l a) AnyObject :=
-  ⟨fun o => { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body }⟩
+  ⟨fun o =>
+    { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body
+      recreateOnChange := o.metadata.recreateOnChange }⟩
 
 def Bundle.declaredNamespaces (objects : List AnyObject) : List Namespace :=
   (objects.filter (·.id.isNamespace)).map (·.id.name)

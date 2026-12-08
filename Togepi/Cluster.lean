@@ -11,6 +11,7 @@ namespace Togepi
 def fieldManager : String := "togepi"
 def ownerLabel : String := "togepi.dev/manifest"
 def managedByLabel : String := "app.kubernetes.io/managed-by"
+def hashAnnotation : String := "togepi.dev/hash"
 
 def validLabelValue (value : String) : Bool :=
   let chars := value.toList
@@ -18,11 +19,18 @@ def validLabelValue (value : String) : Bool :=
     ((chars.headD ' ').isAlphanum && (chars.getLast?.getD ' ').isAlphanum
       && chars.all fun c => c.isAlphanum || "-_.".contains c))
 
-def stamp (owner : String) (object : Json) : Json :=
+def addMetadata (field : String) (entries : List (String × Json)) (object : Json) : Json :=
   let metadata := object.getObjValD "metadata"
-  let labels := (metadata.getObjValD "labels").mergeObj <| Json.mkObj
-    [(managedByLabel, toJson fieldManager), (ownerLabel, toJson owner)]
-  object.setObjVal! "metadata" (metadata.setObjVal! "labels" labels)
+  object.setObjVal! "metadata" (metadata.setObjVal! field ((metadata.getObjValD field).mergeObj (Json.mkObj entries)))
+
+def stamp (owner : String) (object : Json) : Json :=
+  addMetadata "labels" [(managedByLabel, toJson fieldManager), (ownerLabel, toJson owner)] object
+
+def AnyObject.hash (o : AnyObject) : String := toString (Hashable.hash o.json.compress)
+
+def AnyObject.stamped (owner : String) (o : AnyObject) : Json :=
+  let json := stamp owner o.json
+  if o.recreateOnChange then addMetadata "annotations" [(hashAnnotation, toJson o.hash)] json else json
 
 def ObjectId.sameObject (a b : ObjectId) : Bool :=
   a.gvk.group == b.gvk.group && a.gvk.kind == b.gvk.kind && a.name == b.name && a.ns == b.ns
@@ -48,25 +56,40 @@ def appliedByTogepi (object : Json) : Bool :=
       entry.getObjValD "manager" == toJson fieldManager && entry.getObjValD "operation" == toJson "Apply"
   | _ => false
 
-def ownerOf? (object : Json) : Option String :=
-  (((object.getObjValD "metadata").getObjValD "labels").getObjValAs? String ownerLabel).toOption
+def metadataValue? (field key : String) (object : Json) : Option String :=
+  (((object.getObjValD "metadata").getObjValD field).getObjValAs? String key).toOption
+
+def ownerOf? (object : Json) : Option String := metadataValue? "labels" ownerLabel object
 
 structure Plan where
   prune : List ObjectId
   conflicts : List (ObjectId × String)
+  recreate : List ObjectId
+  unhashed : List AnyObject
 
-def plan (owner : String) (desired : List ObjectId) (live : List Json) : Plan where
-  prune := List.mergeSort (le := fun a b => a.applyPhase ≥ b.applyPhase) <| live.filterMap fun object => do
-    guard (ownerOf? object == some owner && appliedByTogepi object)
-    let id ← ObjectId.ofJson? object
-    guard !(desired.any (·.sameObject id))
-    return id
-  conflicts := live.filterMap fun object => do
-    let other ← ownerOf? object
-    guard (other != owner)
-    let id ← ObjectId.ofJson? object
-    guard (desired.any (·.sameObject id))
-    return (id, other)
+def plan (owner : String) (objects : List AnyObject) (live : List Json) : Plan :=
+  let desired := objects.map (·.id)
+  let owned := live.filter (ownerOf? · == some owner)
+  let liveHash (o : AnyObject) : Option (Option String) := do
+    guard o.recreateOnChange
+    let object ← owned.find? fun object => (ObjectId.ofJson? object).any (·.sameObject o.id)
+    return metadataValue? "annotations" hashAnnotation object
+  { prune := List.mergeSort (le := fun a b => a.applyPhase ≥ b.applyPhase) <| owned.filterMap fun object => do
+      guard (appliedByTogepi object)
+      let id ← ObjectId.ofJson? object
+      guard !(desired.any (·.sameObject id))
+      return id
+    conflicts := live.filterMap fun object => do
+      let other ← ownerOf? object
+      guard (other != owner)
+      let id ← ObjectId.ofJson? object
+      guard (desired.any (·.sameObject id))
+      return (id, other)
+    recreate := objects.filterMap fun o => do
+      let applied ← (← liveHash o)
+      guard (applied != o.hash)
+      return o.id
+    unhashed := objects.filter fun o => liveHash o == some none }
 
 structure Cluster where
   context : Option String := none
@@ -111,33 +134,38 @@ def Cluster.managed (cluster : Cluster) : IO (List Json) := do
   | .ok items => return items.toList
   | .error e => throw <| .userError s!"can't read the cluster's objects: {e}"
 
-def Manifest.stamped (manifest : Manifest) (owner : String) : String :=
-  Json.toYamlDocuments (manifest.ordered.map (stamp owner ·.json))
+def Manifest.stamped (manifest : Manifest) (owner : String) (skip : List ObjectId := []) : String :=
+  Json.toYamlDocuments <| (manifest.ordered.filter fun o => !skip.any (·.sameObject o.id)).map (·.stamped owner)
+
+def serverSideArgs : List String := ["--server-side", s!"--field-manager={fieldManager}", "-f", "-"]
 
 def Manifest.plan (manifest : Manifest) (cluster : Cluster) (owner : String) : IO Plan := do
   unless validLabelValue owner do
     throw <| .userError s!"{owner} can't be a label value: use at most 63 letters, digits, '-', '_' or '.'"
-  let plan := Togepi.plan owner (manifest.bundle.objects.map (·.id)) (← cluster.managed)
+  let plan := Togepi.plan owner manifest.bundle.objects (← cluster.managed)
   unless plan.conflicts.isEmpty do
     throw <| .userError <| "objects managed by another manifest:\n" ++ "\n".intercalate
       (plan.conflicts.map fun (id, other) => s!"  {id} ({other})")
-  return plan
+  let changed ← plan.unhashed.filterM fun o => do
+    return (← cluster.kubectl ("diff" :: serverSideArgs).toArray (Json.toYamlDocuments [stamp owner o.json])).exitCode != 0
+  return { plan with recreate := plan.recreate ++ changed.map (·.id) }
 
-def serverSideArgs : List String := ["--server-side", s!"--field-manager={fieldManager}", "-f", "-"]
+def Cluster.delete (cluster : Cluster) (objects : List ObjectId) : IO String :=
+  if objects.isEmpty then pure "" else
+    cluster.run #["delete", "--ignore-not-found", "-f", "-"] (Json.toYamlDocuments (objects.map (·.stub)))
 
 def Manifest.diff (manifest : Manifest) (cluster : Cluster) (owner : String) : IO String := do
   let plan ← manifest.plan cluster owner
-  let output ← cluster.kubectl ("diff" :: serverSideArgs).toArray (manifest.stamped owner)
+  let output ← cluster.kubectl ("diff" :: serverSideArgs).toArray (manifest.stamped owner plan.recreate)
   unless output.exitCode ≤ 1 do
     throw <| .userError s!"kubectl diff failed: {output.stderr.trimAsciiEnd}"
-  return output.stdout ++ String.join (plan.prune.map (s!"prune {·}\n"))
+  return output.stdout ++ String.join (plan.recreate.map (s!"recreate {·}\n") ++ plan.prune.map (s!"prune {·}\n"))
 
 def Manifest.apply (manifest : Manifest) (cluster : Cluster) (owner : String) : IO String := do
   let plan ← manifest.plan cluster owner
+  let deleted ← cluster.delete plan.recreate
   let applied ← if manifest.bundle.objects.isEmpty then pure "" else
     cluster.run ("apply" :: serverSideArgs).toArray (manifest.stamped owner)
-  if plan.prune.isEmpty then return applied
-  let pruned ← cluster.run #["delete", "--ignore-not-found", "-f", "-"] (Json.toYamlDocuments (plan.prune.map (·.stub)))
-  return applied ++ pruned
+  return deleted ++ applied ++ (← cluster.delete plan.prune)
 
 end Togepi

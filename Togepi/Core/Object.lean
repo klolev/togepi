@@ -18,6 +18,7 @@ structure Metadata (l a : Type) where
   name : String
   labels : l := by exact {}
   annotations : a := by exact {}
+  recreateOnChange : Bool := false
 
 def Metadata.toJson [Keys l] [Keys a] (m : Metadata l a) (ns : Option Namespace) : Json :=
   compactObject
@@ -41,6 +42,8 @@ structure KeyRef {N : Type} (α : N → Type) [HasKeys α] (ns : N) where
 def Object.of (α : N → Type) (ns : N) (o : Object α ns) : Object α ns := o
 
 @[no_expose] def Object.ref (o : Object α ns l a) : Reference α ns := ⟨o.metadata.name⟩
+
+@[no_expose] def Reference.existing (name : String) : Reference α ns := ⟨name⟩
 
 @[no_expose] def Reference.key [HasKeys α] (r : Reference α ns) (key : Keys.Key (HasKeys.Data α)) : KeyRef α ns :=
   ⟨r.name, key⟩
