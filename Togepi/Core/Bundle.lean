@@ -38,12 +38,52 @@ def ObjectId.readiness? (id : ObjectId) : Option ReadyCheck :=
 structure Kubeconfig where
   context : Option String := none
   path : Option String := none
+  name : Option String := none
+  contents : Option String := none
   deriving DecidableEq, Repr
 
 instance : Coe String Kubeconfig := ⟨fun context => { context }⟩
 
+def Kubeconfig.ofContents (name contents : String) : Kubeconfig := { name, contents }
+
 instance : ToString Kubeconfig where
-  toString k := k.context.getD "current context" ++ (k.path.map (s!" of {·}")).getD ""
+  toString k := k.name.getD (k.context.getD "current context" ++ (k.path.map (s!" of {·}")).getD "")
+
+structure LiveObject where
+  cluster : Kubeconfig
+  id : ObjectId
+  deriving DecidableEq
+
+instance : ToString LiveObject := ⟨fun live => s!"{live.id} in {live.cluster}"⟩
+
+structure Read (α : Type) where
+  reads : List LiveObject
+  run : (LiveObject → Option Json) → Option α
+
+instance : Applicative Read where
+  pure value := ⟨[], fun _ => some value⟩
+  map f read := ⟨read.reads, fun lookup => f <$> read.run lookup⟩
+  seq f read := ⟨f.reads ++ (read ()).reads, fun lookup => f.run lookup <*> (read ()).run lookup⟩
+
+def Read.select (choice : Read (β ⊕ α)) (handler : Read (β → α)) : Read α :=
+  ⟨choice.reads ++ handler.reads, fun lookup => do
+    match ← choice.run lookup with
+    | .inr value => return value
+    | .inl value => return (← handler.run lookup) value⟩
+
+class Readable {N : Type} (α : N → Type) where
+  Data : Type
+  decode : Json → Option Data
+
+def Kubeconfig.read [Scope N] [Kind α] [Readable α] (cluster : Kubeconfig) (ref : Reference (N := N) α ns) :
+    Read (Readable.Data α) :=
+  let live : LiveObject := ⟨cluster, ref.id⟩
+  ⟨[live], fun lookup => lookup live >>= Readable.decode (α := α)⟩
+
+def Kubeconfig.read? [Scope N] [Kind α] [Readable α] (cluster : Kubeconfig) (ref : Reference (N := N) α ns) :
+    Read (Option (Readable.Data α)) :=
+  let live : LiveObject := ⟨cluster, ref.id⟩
+  ⟨[live], fun lookup => some (lookup live >>= Readable.decode (α := α))⟩
 
 structure Chart where
   archive : String
@@ -152,8 +192,18 @@ instance : Append Bundle := ⟨fun a b => ⟨a.objects ++ b.objects⟩⟩
 instance : ToJson Bundle where
   toJson b := toJson (b.objects.map (·.json))
 
+structure Deferred where
+  stage : Nat
+  waits : List ObjectId
+  read : Read (List AnyObject)
+
+def Deferred.resolve (deferred : Deferred) (lookup : LiveObject → Option Json) : Option (List AnyObject) :=
+  (deferred.read.run lookup).map (·.map fun o =>
+    { o with stage := o.stage + deferred.stage, dependsOn := (o.dependsOn ++ deferred.waits).eraseDups })
+
 structure Manifest where
   bundle : Bundle
+  deferred : List Deferred := []
   valid : Bundle.Valid bundle.objects := by valid_bundle
 
 instance : ToJson Manifest where
@@ -161,11 +211,14 @@ instance : ToJson Manifest where
 
 def ObjectId.applyPhase (id : ObjectId) : Nat := installPhase id.gvk.kind
 
-def Manifest.ordered (m : Manifest) : List AnyObject :=
-  m.bundle.objects.mergeSort fun a b => a.stage < b.stage || (a.stage == b.stage && a.id.applyPhase ≤ b.id.applyPhase)
+def Bundle.ordered (objects : List AnyObject) : List AnyObject :=
+  objects.mergeSort fun a b => a.stage < b.stage || (a.stage == b.stage && a.id.applyPhase ≤ b.id.applyPhase)
+
+def Manifest.ordered (m : Manifest) : List AnyObject := Bundle.ordered m.bundle.objects
 
 def Manifest.toYaml (m : Manifest) : String :=
-  "---\n".intercalate <| (Bundle.clusters m.ordered).map fun cluster =>
-    (cluster.map (s!"# {·}\n")).getD "" ++ Json.toYamlDocuments ((m.ordered.filter (·.cluster == cluster)).map (·.json))
+  let reads := (m.deferred.flatMap (·.read.reads)).eraseDups.map (s!"# reads {·} when applied\n")
+  String.join reads ++ "---\n".intercalate ((Bundle.clusters m.ordered).map fun cluster =>
+    (cluster.map (s!"# {·}\n")).getD "" ++ Json.toYamlDocuments ((m.ordered.filter (·.cluster == cluster)).map (·.json)))
 
 end Togepi

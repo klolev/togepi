@@ -14,4 +14,15 @@ def base64 (bytes : ByteArray) : String :=
       |>.push (if (byte 1).isSome then char (n / 64) else '=')
       |>.push (if (byte 2).isSome then char n else '=')
 
+def base64Decode (text : String) : Option ByteArray := do
+  let table := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toList
+  let digits ← (text.toList.filter (fun c => c != '=' && !c.isWhitespace)).mapM table.idxOf?
+  let bits := digits.foldl (init := (0, 0, ByteArray.empty)) fun (buffer, count, out) digit =>
+    let buffer := buffer * 64 + digit
+    if count + 6 ≥ 8 then
+      let count := count + 6 - 8
+      (buffer % 2 ^ count, count, out.push (buffer / 2 ^ count).toUInt8)
+    else (buffer, count + 6, out)
+  return bits.2.2
+
 end Togepi

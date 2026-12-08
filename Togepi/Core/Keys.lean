@@ -13,12 +13,14 @@ class Keys (K : Type) where
   name : Key → String
   optional : Key → Bool
   toStringMap : K → StringMap
+  ofList : List (String × String) → Option K
 
 instance : Keys StringMap where
   Key := String
   name := id
   optional _ := false
   toStringMap := id
+  ofList pairs := if unique : (pairs.map (·.1)).Nodup then some ⟨pairs, unique⟩ else none
 
 open Lean Elab Command Meta
 
@@ -46,12 +48,16 @@ meta def deriveKeys (structName : Name) (renames : Array (Name × String) := #[]
   let optionalLits ← optional.mapM fun o => if o then `(true) else `(false)
   let values ← (projections.zip optional).mapM fun (projection, o) =>
     if o then `($projection value) else `(some ($projection value))
+  let fieldIds := fields.map mkIdent
+  let readValues ← (keyNames.zip optional).mapM fun (keyName, o) =>
+    if o then `(List.lookup $keyName pairs) else `((← List.lookup $keyName pairs))
   elabCommand (← `(inductive $keyDecl where $[| $ctorDecls:ident]* deriving DecidableEq, Repr))
   elabCommand (← `(instance : Keys $(mkIdent structName) where
     Key := $keyType
     name key := match key with $[| $constructors => $keyNames]*
     optional key := match key with $[| $constructors => $optionalLits]*
-    toStringMap value := (KeyMap.ofList [$[($keyNames, ($values : Option String))],*]).filterMap id))
+    toStringMap value := (KeyMap.ofList [$[($keyNames, ($values : Option String))],*]).filterMap id
+    ofList pairs := do return { $[$fieldIds:ident := $readValues],* }))
   elabCommand (← `(instance : Lean.ToJson $(mkIdent structName) := ⟨fun value => Lean.toJson (Keys.toStringMap value)⟩))
 
 meta initialize registerDerivingHandler ``Keys fun declNames => do

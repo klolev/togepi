@@ -11,3 +11,4 @@ public import Togepi.Core.Kind
 public import Togepi.Core.Object
 public import Togepi.Core.Bundle
 public import Togepi.Core.Yaml
+public import Togepi.Core.Ado

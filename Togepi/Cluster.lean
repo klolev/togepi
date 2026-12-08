@@ -111,6 +111,14 @@ def spawn (cmd : String) (args : Array String) (input : String := "") : IO Outpu
   let exitCode ← child.wait
   return ⟨exitCode, ← IO.ofExcept stdout.get, ← IO.ofExcept stderr.get⟩
 
+def Kubeconfig.materialize (cluster : Kubeconfig) : IO Kubeconfig := do
+  let some contents := cluster.contents | return cluster
+  let directory : System.FilePath := ".lake" / "togepi" / "kubeconfigs"
+  IO.FS.createDirAll directory
+  let path := directory / s!"{hash contents}.yaml"
+  IO.FS.writeFile path contents
+  return { cluster with path := some path.toString, contents := none }
+
 def Kubeconfig.kubectl (cluster : Kubeconfig) (args : Array String) (input : String := "") : IO Output :=
   spawn "kubectl" (cluster.args ++ args) input
 
@@ -299,21 +307,51 @@ def Kubeconfig.lookup (cluster : Kubeconfig) (objects : List AnyObject) : IO (Li
           | _, _ => document
         { o with json := document }
 
-def Manifest.targets (manifest : Manifest) (owner : String) (context : Option String) : IO (List Target) := do
+def targetsOf (objects : List AnyObject) (owner : String) (context : Option String) (prune : Bool) :
+    IO (List Target) := do
   unless validLabelValue owner do
     throw <| .userError s!"{owner} can't be a label value: use at most 63 letters, digits, '-', '_' or '.'"
-  let objects := manifest.ordered
+  let objects := Bundle.ordered objects
   let clusters := Bundle.clusters objects
   if context.isSome && clusters.any (·.isSome) then
     throw <| .userError "--context only applies to manifests without kubeconfig blocks"
   let fallback : Kubeconfig := { context }
   (if clusters.isEmpty then [none] else clusters).mapM fun cluster => do
     let declared := objects.filter (·.cluster == cluster)
-    let cluster := cluster.getD fallback
+    let cluster ← (cluster.getD fallback).materialize
     let members ← cluster.lookup declared
-    return { cluster, objects := members, plan := ← cluster.plan owner members }
+    let plan ← cluster.plan owner members
+    return { cluster, objects := members, plan := if prune then plan else { plan with prune := [] } }
 
-def Manifest.named (manifest : Manifest) : Bool := manifest.bundle.objects.any (·.cluster.isSome)
+def Kubeconfig.fetch (cluster : Kubeconfig) (id : ObjectId) : IO (Option Json) := do
+  let output ← (← cluster.materialize).kubectl #["get", "-f", "-", "--output", "json"] (Json.toYamlDocuments [id.stub])
+  if output.exitCode != 0 then return none
+  let some object := (Json.parse output.stdout).toOption | return none
+  match object.getObjValAs? (List Json) "items" with
+  | .ok items => return items.head?
+  | .error _ => return some object
+
+structure Resolution where
+  objects : List AnyObject
+  waiting : List String
+
+def Manifest.resolve (manifest : Manifest) : IO Resolution := do
+  let reads := (manifest.deferred.flatMap (·.read.reads)).eraseDups
+  let fetched ← reads.mapM fun live => return (live, ← live.cluster.fetch live.id)
+  let lookup (live : LiveObject) := (fetched.find? (·.1 == live)).bind (·.2)
+  let mut objects := manifest.bundle.objects
+  let mut waiting := []
+  for deferred in manifest.deferred do
+    match deferred.resolve lookup with
+    | some resolved => objects := objects ++ resolved
+    | none =>
+      let absent := deferred.read.reads.filter (lookup · |>.isNone)
+      waiting := waiting ++ if absent.isEmpty then deferred.read.reads.map (s!"{·} to have the expected contents")
+        else absent.map toString
+  let problems := Bundle.problems objects
+  unless problems.isEmpty do
+    throw <| .userError s!"invalid manifest once its reads resolved:\n{"\n".intercalate problems}"
+  return ⟨objects, waiting.eraseDups⟩
 
 def Target.heading (target : Target) (named : Bool) (output : String) : String :=
   if named && !output.isEmpty then s!"# {target.cluster}\n{output}" else output
@@ -381,23 +419,28 @@ def Kubeconfig.applyObjects (cluster : Kubeconfig) (owner : String) (objects : L
   if objects.isEmpty then pure "" else cluster.run ("apply" :: serverSideArgs).toArray (stampedYaml owner objects)
 
 def Manifest.diff (manifest : Manifest) (owner : String) (context : Option String) : IO String := do
-  let targets ← manifest.targets owner context
-  return String.join (← targets.mapM fun target => return target.heading manifest.named (← target.diff owner))
+  let resolution ← manifest.resolve
+  let targets ← targetsOf resolution.objects owner context resolution.waiting.isEmpty
+  let named := resolution.objects.any (·.cluster.isSome)
+  return String.join (← targets.mapM fun target => return target.heading named (← target.diff owner))
+    ++ String.join (resolution.waiting.map (s!"waiting to read {·}\n"))
 
-def Manifest.apply (manifest : Manifest) (owner : String) (context : Option String) : IO String := do
-  let targets ← manifest.targets owner context
-  let last := (manifest.bundle.objects.map (·.stage)).foldl max 0
-  let current ← IO.mkRef (none : Option Kubeconfig)
+def applyRound (objects fresh : List AnyObject) (owner : String) (context : Option String) (prune : Bool)
+    (current : IO.Ref (Option Kubeconfig)) : IO Unit := do
+  let targets ← targetsOf objects owner context prune
+  let named := objects.any (·.cluster.isSome)
+  let isFresh (o : AnyObject) := fresh.any (·.key == o.key)
+  let last := (fresh.map (·.stage)).foldl max 0
   let report (target : Target) (output : String) : IO Unit := do
     if output.isEmpty then return
-    if manifest.named && (← current.get) != some target.cluster then
+    if named && (← current.get) != some target.cluster then
       IO.println s!"# {target.cluster}"
       current.set (some target.cluster)
     IO.print output
     (← IO.getStdout).flush
   for target in targets do report target (← target.cluster.delete target.plan.recreate)
   for stage in List.range (last + 1) do
-    let mut remaining := targets.map fun target => target.objects.filter (·.stage == stage)
+    let mut remaining := targets.map fun target => target.objects.filter fun o => o.stage == stage && isFresh o
     let started ← IO.monoMsNow
     let mut reported : List String := []
     while remaining.any (!·.isEmpty) do
@@ -427,10 +470,30 @@ def Manifest.apply (manifest : Manifest) (owner : String) (context : Option Stri
       IO.sleep 2000
     if stage < last then
       for target in targets do
-        let waiting := target.objects.filter fun o => o.stage == stage && o.readyCheck?.isSome
+        let waiting := target.objects.filter fun o => o.stage == stage && o.readyCheck?.isSome && isFresh o
         report target (String.join (waiting.map (s!"waiting for {·.id}\n")))
         report target (← target.cluster.await waiting)
   for target in targets do report target (← target.cluster.delete target.plan.prune)
+
+def Manifest.apply (manifest : Manifest) (owner : String) (context : Option String) : IO String := do
+  let current ← IO.mkRef (none : Option Kubeconfig)
+  let started ← IO.monoMsNow
+  let mut applied : List (Option Kubeconfig × ObjectId) := []
+  let mut reported : List String := []
+  repeat
+    let resolution ← manifest.resolve
+    let fresh := resolution.objects.filter (!applied.contains ·.key)
+    if applied.isEmpty || !fresh.isEmpty || resolution.waiting.isEmpty then
+      applyRound resolution.objects fresh owner context resolution.waiting.isEmpty current
+      applied := resolution.objects.map (·.key)
+    if resolution.waiting.isEmpty then break
+    if (← IO.monoMsNow) - started > waitLimit then
+      throw <| .userError <| "gave up after 5 minutes waiting to read:\n  " ++ "\n  ".intercalate resolution.waiting
+    if resolution.waiting != reported then
+      IO.print (String.join (resolution.waiting.map (s!"waiting to read {·}\n")))
+      (← IO.getStdout).flush
+      reported := resolution.waiting
+    IO.sleep 2000
   return ""
 
 end Togepi

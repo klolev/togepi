@@ -12,6 +12,7 @@ structure Declarations where
   objects : List AnyObject := []
   stage : Nat := 0
   waits : List ObjectId := []
+  deferred : List Deferred := []
 
 structure Ready where
   objects : List ObjectId
@@ -30,6 +31,11 @@ def Builder.emit (objects : List AnyObject) : Builder Unit :=
     { o with stage := o.stage + d.stage, dependsOn := (o.dependsOn ++ d.waits).eraseDups } }
 
 def Builder.bundle (builder : Builder Unit) : Bundle := ⟨(builder.run {}).2.objects⟩
+
+def Builder.defer (read : Read (Builder Unit)) : Builder Unit :=
+  modify fun d => { d with deferred := d.deferred ++ [{ stage := d.stage, waits := d.waits, read := (·.bundle.objects) <$> read }] }
+
+instance : CoeOut (Read (Builder Unit)) (Builder Unit) := ⟨Builder.defer⟩
 
 def Bundle.of (builder : Builder Unit) : Bundle := builder.bundle
 
@@ -107,11 +113,18 @@ instance : AwaitReady Fleet := ⟨⟨AwaitReady.barrier⟩, fun ready => ⟨Awai
 def awaitReady [AwaitReady m] (ready : Ready := { objects := [], everything := true }) : m Unit :=
   if ready.everything then AwaitReady.barrier else AwaitReady.waitFor ready
 
+instance : CoeOut (Read (Fleet Unit)) (Fleet Unit) := ⟨fun read => ⟨Builder.defer ((·.builder) <$> read)⟩⟩
+
 def kubeconfig (cluster : Kubeconfig) (body : Builder Unit) : Fleet Unit :=
-  ⟨Builder.emit (body.bundle.objects.map ({ · with cluster := some cluster }))⟩
+  let declared : Declarations := (body.run {}).2
+  let place (objects : List AnyObject) : List AnyObject := objects.map ({ · with cluster := some cluster })
+  ⟨do
+    Builder.emit (place declared.objects)
+    modify fun (d : Declarations) => { d with deferred := d.deferred ++ declared.deferred.map fun (deferred : Deferred) =>
+      { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits, read := place <$> deferred.read } }⟩
 
 def Manifest.of (fleet : Fleet Unit) (valid : Bundle.Valid fleet.builder.bundle.objects := by valid_bundle) :
     Manifest :=
-  ⟨fleet.builder.bundle, valid⟩
+  ⟨fleet.builder.bundle, (fleet.builder.run {}).2.deferred, valid⟩
 
 end Togepi
