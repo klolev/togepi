@@ -70,4 +70,76 @@ example : Read String := ado
   let node ← mgmt.read (.existing access.value : Reference (Secret CsiKeys) "rook-ceph")
   return node.userID
 
+def tenantNote (name : String) (ns : Namespace) : Object (ConfigMap StringMap) ns :=
+  { metadata.name := name, body.data := { "note" := name } }
+
+def capiConfig (keys : CsiKeys) (ns : Namespace) : Object (ConfigMap StringMap) ns :=
+  { metadata.name := "capi-config", body.data := { "user" := keys.userID } }
+
+#guard_msgs in
+def bothBranches : Manifest := .of do
+  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  ado
+    let node ← mgmt.read? rookNode
+    return kubeconfig mgmt do
+      namespaced "storage" do
+        match node with
+        | some keys => capiConfig keys
+        | none => tenantNote "absent"
+
+/--
+error: could not synthesize default value for parameter 'checked' using tactics
+---
+error: invalid bundle once its reads resolve:
+duplicate object ConfigMap tenants/capi-config in mgmt
+-/
+#guard_msgs in
+example : Manifest := .of do
+  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  ado
+    let node ← mgmt.read rookNode
+    return kubeconfig mgmt (capiConfig node "tenants")
+
+/--
+error: could not synthesize default value for parameter 'checked' using tactics
+---
+error: invalid bundle once its reads resolve:
+namespace csi is not declared in tenant-a: use namespaced "csi" do …
+-/
+#guard_msgs in
+example : Manifest := .of do
+  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  ado
+    let access ← mgmt.read tenantAccess
+    return kubeconfig (.ofContents "tenant-a" access.value) (tenantNote "storage" "csi")
+
+/--
+error: could not synthesize default value for parameter 'checked' using tactics
+---
+error: an object's id, namespace or cluster depends on what is read from Secret rook-ceph/rook-csi-rbd-node in mgmt
+-/
+#guard_msgs in
+example : Manifest := .of do
+  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  ado
+    let node ← mgmt.read rookNode
+    return kubeconfig mgmt (namespaced "tenants" (tenantNote node.userID))
+
+/--
+error: could not synthesize default value for parameter 'checked' using tactics
+---
+error: invalid bundle once its reads resolve:
+namespace tenants is declared more than once in mgmt
+duplicate object ConfigMap tenants/capi-config in mgmt
+-/
+#guard_msgs in
+example : Manifest := .of do
+  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  ado
+    let node ← mgmt.read? rookNode
+    return kubeconfig mgmt do
+      match node with
+      | some _ => namespaced "tenants" (config "capi")
+      | none => pure ()
+
 end Tests.Read

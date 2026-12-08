@@ -60,12 +60,19 @@ structure Read (α : Type) where
   reads : List LiveObject
   run : (LiveObject → Option Json) → Option α
 
-instance : Applicative Read where
-  pure value := ⟨[], fun _ => some value⟩
-  map f read := ⟨read.reads, fun lookup => f <$> read.run lookup⟩
-  seq f read := ⟨f.reads ++ (read ()).reads, fun lookup => f.run lookup <*> (read ()).run lookup⟩
+@[irreducible] def Read.pure (value : α) : Read α := ⟨[], fun _ => some value⟩
 
-def Read.select (choice : Read (β ⊕ α)) (handler : Read (β → α)) : Read α :=
+@[irreducible] def Read.map (f : β → α) (read : Read β) : Read α := ⟨read.reads, fun lookup => f <$> read.run lookup⟩
+
+@[irreducible] def Read.seq (f : Read (β → α)) (read : Unit → Read β) : Read α :=
+  ⟨f.reads ++ (read ()).reads, fun lookup => f.run lookup <*> (read ()).run lookup⟩
+
+instance : Applicative Read where
+  pure := Read.pure
+  map := Read.map
+  seq := Read.seq
+
+@[irreducible] def Read.select (choice : Read (β ⊕ α)) (handler : Read (β → α)) : Read α :=
   ⟨choice.reads ++ handler.reads, fun lookup => do
     match ← choice.run lookup with
     | .inr value => return value
@@ -75,12 +82,12 @@ class Readable {N : Type} (α : N → Type) where
   Data : Type
   decode : Json → Option Data
 
-def Kubeconfig.read [Scope N] [Kind α] [Readable α] (cluster : Kubeconfig) (ref : Reference (N := N) α ns) :
+@[irreducible] def Kubeconfig.read [Scope N] [Kind α] [Readable α] (cluster : Kubeconfig) (ref : Reference (N := N) α ns) :
     Read (Readable.Data α) :=
   let live : LiveObject := ⟨cluster, ref.id⟩
   ⟨[live], fun lookup => lookup live >>= Readable.decode (α := α)⟩
 
-def Kubeconfig.read? [Scope N] [Kind α] [Readable α] (cluster : Kubeconfig) (ref : Reference (N := N) α ns) :
+@[irreducible] def Kubeconfig.read? [Scope N] [Kind α] [Readable α] (cluster : Kubeconfig) (ref : Reference (N := N) α ns) :
     Read (Option (Readable.Data α)) :=
   let live : LiveObject := ⟨cluster, ref.id⟩
   ⟨[live], fun lookup => some (lookup live >>= Readable.decode (α := α))⟩
@@ -201,10 +208,112 @@ def Deferred.resolve (deferred : Deferred) (lookup : LiveObject → Option Json)
   (deferred.read.run lookup).map (·.map fun o =>
     { o with stage := o.stage + deferred.stage, dependsOn := (o.dependsOn ++ deferred.waits).eraseDups })
 
+def Kubeconfig.identity (cluster : Kubeconfig) : Kubeconfig := { cluster with contents := none }
+
+def AnyObject.shape (o : AnyObject) : AnyObject :=
+  { id := o.id, json := .null, exclusiveClaims := o.exclusiveClaims, declaredIn := o.declaredIn
+    cluster := o.cluster.map (·.identity) }
+
+def Deferred.Checked (_static : List AnyObject) (_deferred : List Deferred) : Prop := True
+
+private meta unsafe def evalStringsUnsafe (e : Expr) : MetaM (List String) :=
+  evalExpr (List String) (mkApp (.const ``List [0]) (.const ``String [])) e
+
+@[implemented_by evalStringsUnsafe]
+private meta opaque evalStrings (e : Expr) : MetaM (List String)
+
+meta def describeRead (leaf : Expr) : MetaM String := do
+  let reads ← mkAppM ``Read.reads #[leaf]
+  let described ← evalStrings (← mkAppM ``List.map #[← mkAppOptM ``toString #[some (.const ``LiveObject []), none], reads])
+  return ", ".intercalate described
+
+meta def readLeaf (read : Expr) : Bool :=
+  read.isAppOf ``Kubeconfig.read || read.isAppOf ``Kubeconfig.read?
+
+meta partial def readLeaves (read : Expr) : MetaM (List Expr) := do
+  let read ← whnf read
+  if readLeaf read then return [read]
+  let arguments := read.getAppArgs
+  match read.getAppFn.constName? with
+  | some ``Read.pure => return []
+  | some ``Read.map => readLeaves arguments.back!
+  | some ``Read.seq => return (← readLeaves arguments[arguments.size - 2]!)
+      ++ (← readLeaves (mkApp arguments.back! (.const ``Unit.unit [])).headBeta)
+  | _ => throwError "togepi can't check this read at compile time:{indentExpr read}"
+
+meta partial def interpretRead (valueOf : Expr → MetaM Expr) (read : Expr) : MetaM Expr := do
+  let read ← whnf read
+  if readLeaf read then return ← valueOf read
+  let arguments := read.getAppArgs
+  match read.getAppFn.constName? with
+  | some ``Read.pure => return arguments.back!
+  | some ``Read.map => return (mkApp arguments[arguments.size - 2]! (← interpretRead valueOf arguments.back!)).headBeta
+  | some ``Read.seq => return (mkApp (← interpretRead valueOf arguments[arguments.size - 2]!)
+      (← interpretRead valueOf (mkApp arguments.back! (.const ``Unit.unit [])).headBeta)).headBeta
+  | _ => throwError "togepi can't check this read at compile time:{indentExpr read}"
+
+meta partial def closedShape (unknowns : Array (Expr × Expr)) (e : Expr) : MetaM Expr := do
+  let mentions (e : Expr) := unknowns.filter fun (value, _) => e.containsFVar value.fvarId!
+  let e ← instantiateMVars e
+  if (mentions e).isEmpty then return e
+  let reduced ← whnf e
+  if (mentions reduced).isEmpty then return reduced
+  let stuck {α : Type} : MetaM α := do
+    let sources ← (mentions reduced).toList.mapM (describeRead ·.2)
+    throwError "an object's id, namespace or cluster depends on what is read from {", ".intercalate sources.eraseDups}"
+  let .const name _ := reduced.getAppFn | stuck
+  unless (← getEnv).isConstructor name do stuck (α := Unit)
+  return mkAppN reduced.getAppFn (← reduced.getAppArgs.mapM (closedShape unknowns))
+
+meta partial def listElements (list : Expr) : MetaM (List Expr) := do
+  let list ← whnf list
+  match list.getAppFn.constName? with
+  | some ``List.cons => return list.getAppArgs[1]! :: (← listElements list.getAppArgs[2]!)
+  | some ``List.nil => return []
+  | _ => throwError "togepi can't enumerate the reads of this manifest at compile time:{indentExpr list}"
+
+meta def readOutcomes (leaves : List Expr) (k : List (Expr × Expr) → Array (Expr × Expr) → MetaM Unit) :
+    MetaM Unit := do
+  let rec go : List Expr → List (Expr × Expr) → Array (Expr × Expr) → MetaM Unit
+    | [], assigned, unknowns => k assigned unknowns
+    | leaf :: rest, assigned, unknowns => do
+      let .app _ type ← whnf (← inferType leaf) | throwError "unexpected read type"
+      if leaf.isAppOf ``Kubeconfig.read? then
+        let .app _ inner ← whnf type | throwError "unexpected optional read type"
+        go rest ((leaf, ← mkAppOptM ``Option.none #[inner]) :: assigned) unknowns
+        withLocalDeclD `present inner fun present => do
+          go rest ((leaf, ← mkAppM ``Option.some #[present]) :: assigned) (unknowns.push (present, leaf))
+      else
+        withLocalDeclD `read type fun value => go rest ((leaf, value) :: assigned) (unknowns.push (value, leaf))
+  go leaves [] #[]
+
+elab "valid_reads" : tactic => do
+  let target ← instantiateMVars (← getMainTarget)
+  if target.hasSyntheticSorry then return ← admitGoal (← getMainGoal)
+  let static := target.appFn!.appArg!
+  let deferred ← listElements target.appArg!
+  unless deferred.isEmpty do
+    let staticShapes ← mkAppM ``List.map #[.const ``AnyObject.shape [], static]
+    for entry in deferred do
+      let read ← mkAppM ``Deferred.read #[entry]
+      let leaves := (← readLeaves read).eraseDups
+      readOutcomes leaves fun assigned unknowns => do
+        let valueOf (leaf : Expr) : MetaM Expr := do
+          let some (_, value) := assigned.find? fun (candidate, _) => candidate == leaf
+            | throwError "unexpected read:{indentExpr leaf}"
+          return value
+        let objects ← interpretRead valueOf read
+        let shapes ← closedShape unknowns (← mkAppM ``List.map #[.const ``AnyObject.shape [], objects])
+        let problems ← evalProblems (mkApp (.const ``Bundle.problems []) (← mkAppM ``List.append #[staticShapes, shapes]))
+        unless problems.isEmpty do
+          throwError "invalid bundle once its reads resolve:\n{String.intercalate "\n" problems}"
+  evalTactic (← `(tactic| trivial))
+
 structure Manifest where
   bundle : Bundle
   deferred : List Deferred := []
   valid : Bundle.Valid bundle.objects := by valid_bundle
+  checked : Deferred.Checked bundle.objects deferred := by valid_reads
 
 instance : ToJson Manifest where
   toJson m := toJson m.bundle
