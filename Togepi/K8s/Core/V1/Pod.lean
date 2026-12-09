@@ -5,6 +5,7 @@ public import Togepi.K8s.Core.V1.Secret
 public import Togepi.K8s.Core.V1.ServiceAccount
 public import Togepi.K8s.Core.V1.PersistentVolumeClaim
 public import Togepi.K8s.Core.V1.PortName
+public import Togepi.K8s.Node.V1.RuntimeClass
 meta import Togepi.K8s.Core.V1.PortName
 public meta import Lean.Elab.Tactic
 
@@ -91,6 +92,58 @@ def Volume.mountJson (v : Volume ns) (mountPath : String) : Json :=
     [ ("name", toJson v.name), ("mountPath", toJson mountPath)
     , ("readOnly", if v.readOnly then toJson true else .null), ("subPath", toJson v.subPath) ]
 
+def optionalObject (fields : List (String × Json)) : Json :=
+  if fields.all (·.2 matches .null | .arr #[]) then .null else compactObject fields
+
+inductive SeccompProfile
+  | runtimeDefault
+  | unconfined
+  | localhost (path : String)
+  deriving DecidableEq, Repr
+
+instance : ToJson SeccompProfile where
+  toJson
+    | .runtimeDefault => Json.mkObj [("type", "RuntimeDefault")]
+    | .unconfined => Json.mkObj [("type", "Unconfined")]
+    | .localhost path => Json.mkObj [("type", "Localhost"), ("localhostProfile", toJson path)]
+
+structure Capabilities where
+  add : List String := []
+  drop : List String := []
+
+instance : ToJson Capabilities := ⟨fun c => optionalObject [("add", toJson c.add), ("drop", toJson c.drop)]⟩
+
+structure SecurityContext where
+  runAsNonRoot : Option Bool := none
+  runAsUser : Option Nat := none
+  runAsGroup : Option Nat := none
+  privileged : Option Bool := none
+  allowPrivilegeEscalation : Option Bool := none
+  readOnlyRootFilesystem : Option Bool := none
+  capabilities : Capabilities := {}
+  seccompProfile : Option SeccompProfile := none
+
+instance : ToJson SecurityContext where
+  toJson c := optionalObject
+    [ ("runAsNonRoot", toJson c.runAsNonRoot), ("runAsUser", toJson c.runAsUser), ("runAsGroup", toJson c.runAsGroup)
+    , ("privileged", toJson c.privileged), ("allowPrivilegeEscalation", toJson c.allowPrivilegeEscalation)
+    , ("readOnlyRootFilesystem", toJson c.readOnlyRootFilesystem), ("capabilities", toJson c.capabilities)
+    , ("seccompProfile", toJson c.seccompProfile) ]
+
+structure PodSecurityContext where
+  runAsNonRoot : Option Bool := none
+  runAsUser : Option Nat := none
+  runAsGroup : Option Nat := none
+  fsGroup : Option Nat := none
+  supplementalGroups : List Nat := []
+  seccompProfile : Option SeccompProfile := none
+
+instance : ToJson PodSecurityContext where
+  toJson c := optionalObject
+    [ ("runAsNonRoot", toJson c.runAsNonRoot), ("runAsUser", toJson c.runAsUser), ("runAsGroup", toJson c.runAsGroup)
+    , ("fsGroup", toJson c.fsGroup), ("supplementalGroups", toJson c.supplementalGroups)
+    , ("seccompProfile", toJson c.seccompProfile) ]
+
 structure Container (ns : Namespace) where
   image : String
   command : List String := []
@@ -98,6 +151,7 @@ structure Container (ns : Namespace) where
   env : KeyMap (EnvVar ns) := {}
   ports : KeyMap Nat := {}
   volumeMounts : KeyMap (Volume ns) := {}
+  securityContext : SecurityContext := {}
 
 instance : ToJson (Container ns) where
   toJson c := compactObject
@@ -105,7 +159,8 @@ instance : ToJson (Container ns) where
     , ("env", c.env.toNamedList)
     , ("ports", toJson <| c.ports.entries.map fun (name, port) =>
         Json.mkObj [("name", toJson name), ("containerPort", toJson port)])
-    , ("volumeMounts", toJson <| c.volumeMounts.entries.map fun (path, v) => v.mountJson path) ]
+    , ("volumeMounts", toJson <| c.volumeMounts.entries.map fun (path, v) => v.mountJson path)
+    , ("securityContext", toJson c.securityContext) ]
 
 def Container.portNames (containers : KeyMap (Container ns)) : List String :=
   containers.entries.flatMap (·.2.ports.keys)
@@ -167,6 +222,9 @@ elab "ports_match" : tactic => do
 structure PodSpec (ports : List String) (ns : Namespace) where
   containers : KeyMap (Container ns)
   serviceAccount : Option (Reference ServiceAccount ns) := none
+  runtimeClass : Option (Reference RuntimeClass ()) := none
+  hostUsers : Option Bool := none
+  securityContext : PodSecurityContext := {}
   portsMatch : PortsMatch ports (Container.portNames containers) := by ports_match
   distinctPorts : DistinctPorts (Container.portEntries containers) := by distinct_ports
 
@@ -186,7 +244,9 @@ def PodSpec.exclusiveClaims (s : PodSpec ports ns) : List String :=
 instance : ToJson (PodSpec ports ns) where
   toJson s := compactObject
     [ ("containers", s.containers.toNamedList), ("volumes", toJson s.volumes)
-    , ("serviceAccountName", toJson (s.serviceAccount.map (·.name))) ]
+    , ("serviceAccountName", toJson (s.serviceAccount.map (·.name)))
+    , ("runtimeClassName", toJson (s.runtimeClass.map (·.name))), ("hostUsers", toJson s.hostUsers)
+    , ("securityContext", toJson s.securityContext) ]
 
 structure Pod (ports : List String) (ns : Namespace) where
   spec : PodSpec ports ns

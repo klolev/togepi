@@ -29,6 +29,32 @@ def web (ns : Namespace) : Object (Pod ["http", "metrics"]) ns :=
 #guard (toJson (web "prod")).compress ==
   "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"web\",\"namespace\":\"prod\"},\"spec\":{\"containers\":[{\"env\":[{\"name\":\"MODE\",\"value\":\"prod\"},{\"name\":\"PASSWORD\",\"valueFrom\":{\"secretKeyRef\":{\"key\":\"password\",\"name\":\"creds\"}}}],\"image\":\"nginx\",\"name\":\"web\",\"ports\":[{\"containerPort\":80,\"name\":\"http\"}],\"volumeMounts\":[{\"mountPath\":\"/etc/web\",\"name\":\"cm-web-config\",\"readOnly\":true}]},{\"args\":[\"sleep\",\"infinity\"],\"image\":\"busybox\",\"name\":\"sidecar\",\"ports\":[{\"containerPort\":9090,\"name\":\"metrics\"}],\"volumeMounts\":[{\"mountPath\":\"/config\",\"name\":\"cm-web-config\"}]}],\"serviceAccountName\":\"web\",\"volumes\":[{\"configMap\":{\"name\":\"web-config\"},\"name\":\"cm-web-config\"}]}}"
 
+def kata : Object RuntimeClass () :=
+  { metadata.name := "kata", body := { handler := "kata", overhead := { "memory" := "160Mi", "cpu" := "250m" } } }
+
+def isolated (ns : Namespace) : Object (Pod []) ns :=
+  { metadata.name := "isolated"
+    body.spec := {
+      runtimeClass := some kata.ref
+      hostUsers := some false
+      securityContext := { runAsNonRoot := some true, runAsUser := some 1000, fsGroup := some 1000, seccompProfile := some .runtimeDefault }
+      containers := {
+        "app" := {
+          image := "nginx"
+          securityContext := { allowPrivilegeEscalation := some false, readOnlyRootFilesystem := some true
+                               capabilities.drop := ["ALL"] } } } } }
+
+#guard (toJson kata).compress ==
+  "{\"apiVersion\":\"node.k8s.io/v1\",\"handler\":\"kata\",\"kind\":\"RuntimeClass\",\"metadata\":{\"name\":\"kata\"},\"overhead\":{\"podFixed\":{\"cpu\":\"250m\",\"memory\":\"160Mi\"}}}"
+#guard (toJson (isolated "web")).compress ==
+  "{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"isolated\",\"namespace\":\"web\"},\"spec\":{\"containers\":[{\"image\":\"nginx\",\"name\":\"app\",\"securityContext\":{\"allowPrivilegeEscalation\":false,\"capabilities\":{\"drop\":[\"ALL\"]},\"readOnlyRootFilesystem\":true}}],\"hostUsers\":false,\"runtimeClassName\":\"kata\",\"securityContext\":{\"fsGroup\":1000,\"runAsNonRoot\":true,\"runAsUser\":1000,\"seccompProfile\":{\"type\":\"RuntimeDefault\"}}}}"
+
+def isolatedManifest : Manifest := .of ado
+  kata
+  namespaced "web" isolated
+
+#guard isolatedManifest.ordered.map (toString ·.id) == ["Namespace web", "RuntimeClass kata", "Pod web/isolated"]
+
 def binding (ns : Namespace) : Object RoleBinding ns :=
   { metadata := { name := "read" }, body := { role := role.ref, subjects := [⟨"ops", (account "ops").ref⟩] } }
 

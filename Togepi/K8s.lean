@@ -14,4 +14,5 @@ public import Togepi.K8s.Apps.V1.StatefulSet
 public import Togepi.K8s.Apps.V1.DaemonSet
 public import Togepi.K8s.Networking.V1.Ingress
 public import Togepi.K8s.Storage.V1.StorageClass
+public import Togepi.K8s.Node.V1.RuntimeClass
 public import Togepi.K8s.Rbac.V1.Rbac
