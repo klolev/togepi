@@ -128,9 +128,9 @@ def kubeconfig (cluster : Kubeconfig) (body : Builder Unit) : Fleet Unit :=
     { d with deferred := d.deferred ++ declared.deferred.map fun deferred =>
       { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits, cluster := some cluster } }⟩
 
-def Manifest.of (fleet : Fleet Unit) (valid : Bundle.Valid fleet.builder.bundle.objects := by valid_bundle)
-    (checked : Deferred.Checked fleet.builder.bundle.objects fleet.builder.declarations.deferred := by valid_reads) :
+def Manifest.of (fleet : Fleet Unit)
+    (valid : Manifest.Valid fleet.builder.bundle.objects fleet.builder.declarations.deferred := by valid_manifest) :
     Manifest :=
-  ⟨fleet.builder.bundle, fleet.builder.declarations.deferred, valid, checked⟩
+  ⟨fleet.builder.bundle, fleet.builder.declarations.deferred, valid⟩
 
 end Togepi

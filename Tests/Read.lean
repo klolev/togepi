@@ -86,7 +86,7 @@ def bothBranches : Manifest := .of ado
       | none => tenantNote "absent"
 
 /--
-error: could not synthesize default value for parameter 'checked' using tactics
+error: could not synthesize default value for parameter 'valid' using tactics
 ---
 error: invalid bundle once its reads resolve:
 duplicate object ConfigMap tenants/capi-config in mgmt
@@ -98,7 +98,7 @@ example : Manifest := .of ado
   kubeconfig mgmt (capiConfig node "tenants")
 
 /--
-error: could not synthesize default value for parameter 'checked' using tactics
+error: could not synthesize default value for parameter 'valid' using tactics
 ---
 error: invalid bundle once its reads resolve:
 namespace csi is not declared in tenant-a: use namespaced "csi" ado …
@@ -110,7 +110,7 @@ example : Manifest := .of ado
   kubeconfig (.ofContents "tenant-a" access.value) (tenantNote "storage" "csi")
 
 /--
-error: could not synthesize default value for parameter 'checked' using tactics
+error: could not synthesize default value for parameter 'valid' using tactics
 ---
 error: an object's id, namespace or cluster depends on what is read from Secret rook-ceph/rook-csi-rbd-node in mgmt
 -/
@@ -121,7 +121,7 @@ example : Manifest := .of ado
   kubeconfig mgmt (namespaced "tenants" (tenantNote node.userID))
 
 /--
-error: could not synthesize default value for parameter 'checked' using tactics
+error: could not synthesize default value for parameter 'valid' using tactics
 ---
 error: invalid bundle once its reads resolve:
 namespace tenants is declared more than once in mgmt
@@ -175,7 +175,7 @@ def nestedRound : Option (List String × List Deferred) := do
   some [("Namespace settings", some "tenant-a"), ("ConfigMap settings/settings", some "tenant-a")]
 
 /--
-error: could not synthesize default value for parameter 'checked' using tactics
+error: could not synthesize default value for parameter 'valid' using tactics
 ---
 error: invalid bundle once its reads resolve:
 duplicate object ConfigMap csi/first in tenant-a
@@ -192,7 +192,7 @@ example : Manifest := .of ado
     firstAgain settings "csi"
 
 /--
-error: could not synthesize default value for parameter 'checked' using tactics
+error: could not synthesize default value for parameter 'valid' using tactics
 ---
 error: an object's id, namespace or cluster depends on what is read from Secret kube-system/tenant-settings in tenant-a
 -/
@@ -204,5 +204,26 @@ example : Manifest := .of ado
   kubeconfig tenant ado
     let settings ← tenant.read tenantSettings
     namespaced "csi" (tenantNote settings.value)
+
+def otherAccess : Reference (Secret Access) "tenants" := .existing "tenant-b-kubeconfig"
+
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: cluster tenant-a is reached through more than one kubeconfig
+-/
+#guard_msgs in
+example : Manifest := .of ado
+  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  let access ← mgmt.read tenantAccess
+  let other ← mgmt.read otherAccess
+  kubeconfig (.ofContents "tenant-a" access.value) (namespaced "csi" (tenantNote "first"))
+  kubeconfig (.ofContents "tenant-a" other.value) (namespaced "settings" (tenantNote "second"))
+
+def sameCluster : Manifest := .of ado
+  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  let access ← mgmt.read tenantAccess
+  kubeconfig (.ofContents "tenant-a" access.value) (namespaced "csi" (tenantNote "first"))
+  kubeconfig (.ofContents "tenant-a" access.value) (namespaced "settings" (tenantNote "second"))
 
 end Tests.Read

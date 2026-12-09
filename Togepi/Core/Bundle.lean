@@ -142,14 +142,30 @@ def Bundle.undeclaredNamespaces (objects : List AnyObject) : List (Option Kubeco
 def Bundle.unclustered (objects : List AnyObject) : List AnyObject :=
   if objects.any (·.cluster.isSome) then objects.filter (·.cluster.isNone) else []
 
-def Bundle.Valid (objects : List AnyObject) : Prop :=
+def Kubeconfig.identity (cluster : Kubeconfig) : Kubeconfig := { cluster with contents := none }
+
+def AnyObject.shape (o : AnyObject) : AnyObject :=
+  { id := o.id, json := .null, exclusiveClaims := o.exclusiveClaims, declaredIn := o.declaredIn
+    cluster := o.cluster.map (·.identity) }
+
+def Bundle.Consistent (objects : List AnyObject) : Prop :=
   (objects.map (·.key)).Nodup ∧ (objects.flatMap (·.claimKeys)).Nodup
     ∧ Bundle.undeclaredNamespaces objects = []
     ∧ (Bundle.declaredNamespaces objects).filter Namespace.builtin.contains = []
     ∧ objects.any (·.misplaced) = false
     ∧ (Bundle.unclustered objects).isEmpty = true
 
-instance : Decidable (Bundle.Valid objects) := by unfold Bundle.Valid; infer_instance
+instance : Decidable (Bundle.Consistent objects) := by unfold Bundle.Consistent; infer_instance
+
+def Bundle.Reachable (objects : List AnyObject) : Prop :=
+  ∃ reach : Option Kubeconfig → Option Kubeconfig,
+    objects.map (·.cluster) = objects.map fun o => reach (o.cluster.map (·.identity))
+
+def Bundle.Valid (objects : List AnyObject) : Prop :=
+  Bundle.Consistent (objects.map AnyObject.shape) ∧ Bundle.Reachable objects
+
+def Bundle.reached (objects : List AnyObject) : List (Option String) :=
+  (objects.filterMap (·.cluster)).eraseDups.flatMap fun k => [k.context, k.path, k.name, k.contents]
 
 def clusterSuffix : Option Kubeconfig → String
   | none => ""
@@ -184,14 +200,11 @@ private meta unsafe def evalProblemsUnsafe (e : Expr) : MetaM (List String) :=
 @[implemented_by evalProblemsUnsafe]
 private meta opaque evalProblems (e : Expr) : MetaM (List String)
 
-elab "valid_bundle" : tactic => do
-  let objects := (← instantiateMVars (← getMainTarget)).appArg!
-  if objects.hasSyntheticSorry then return ← admitGoal (← getMainGoal)
-  unless objects.hasFVar || objects.hasMVar do
-    let problems ← evalProblems (mkApp (.const ``Bundle.problems []) objects)
-    unless problems.isEmpty do
-      throwError "invalid bundle:\n{String.intercalate "\n" problems}"
-  evalTactic (← `(tactic| decide))
+private meta unsafe def evalFieldsUnsafe (e : Expr) : MetaM (List (Option String)) :=
+  evalExpr (List (Option String)) (mkApp (.const ``List [0]) (mkApp (.const ``Option [0]) (.const ``String []))) e
+
+@[implemented_by evalFieldsUnsafe]
+private meta opaque evalFields (e : Expr) : MetaM (List (Option String))
 
 structure Bundle where
   objects : List AnyObject
@@ -219,13 +232,27 @@ def Deferred.expand (deferred : Deferred) (declared : List AnyObject × List Def
 def Deferred.resolve (deferred : Deferred) (lookup : LiveObject → Option Json) : Option (List AnyObject × List Deferred) :=
   deferred.expand <$> deferred.read.run lookup
 
-def Kubeconfig.identity (cluster : Kubeconfig) : Kubeconfig := { cluster with contents := none }
+def Deferred.step (rest : List Deferred → List AnyObject) : Option (List AnyObject × List Deferred) → List AnyObject
+  | some (objects, []) => objects
+  | some (objects, nested) => objects ++ rest nested
+  | none => []
 
-def AnyObject.shape (o : AnyObject) : AnyObject :=
-  { id := o.id, json := .null, exclusiveClaims := o.exclusiveClaims, declaredIn := o.declaredIn
-    cluster := o.cluster.map (·.identity) }
+def Deferred.resolveAll (lookup : LiveObject → Option Json) : Nat → List Deferred → List AnyObject
+  | 0, _ => []
+  | fuel + 1, deferred => deferred.flatMap fun d => Deferred.step (Deferred.resolveAll lookup fuel) (d.resolve lookup)
 
-def Deferred.Checked (_static : List AnyObject) (_deferred : List Deferred) : Prop := True
+def Deferred.unresolved (lookup : LiveObject → Option Json) : Nat → List Deferred → List Deferred
+  | 0, deferred => deferred
+  | fuel + 1, deferred => deferred.flatMap fun d => match d.resolve lookup with
+    | some (_, nested) => Deferred.unresolved lookup fuel nested
+    | none => [d]
+
+def Manifest.Valid (objects : List AnyObject) (deferred : List Deferred) : Prop :=
+  ∀ lookup fuel, Bundle.Valid (objects ++ Deferred.resolveAll lookup fuel deferred)
+
+theorem Manifest.Valid.static (valid : Bundle.Valid objects) : Manifest.Valid objects [] := by
+  intro lookup fuel
+  cases fuel <;> simpa [Deferred.resolveAll] using valid
 
 private meta unsafe def evalStringsUnsafe (e : Expr) : MetaM (List String) :=
   evalExpr (List String) (mkApp (.const ``List [0]) (.const ``String [])) e
@@ -235,28 +262,6 @@ private meta opaque evalStrings (e : Expr) : MetaM (List String)
 
 meta def readLeaf (read : Expr) : Bool :=
   read.isAppOf ``Kubeconfig.read || read.isAppOf ``Kubeconfig.read?
-
-meta partial def readLeaves (read : Expr) : MetaM (List Expr) := do
-  let read ← whnf read
-  if readLeaf read then return [read]
-  let arguments := read.getAppArgs
-  match read.getAppFn.constName? with
-  | some ``Read.pure => return []
-  | some ``Read.map => readLeaves arguments.back!
-  | some ``Read.seq => return (← readLeaves arguments[arguments.size - 2]!)
-      ++ (← readLeaves (mkApp arguments.back! (.const ``Unit.unit [])).headBeta)
-  | _ => throwError "togepi can't check this read at compile time:{indentExpr read}"
-
-meta partial def interpretRead (valueOf : Expr → MetaM Expr) (read : Expr) : MetaM Expr := do
-  let read ← whnf read
-  if readLeaf read then return ← valueOf read
-  let arguments := read.getAppArgs
-  match read.getAppFn.constName? with
-  | some ``Read.pure => return arguments.back!
-  | some ``Read.map => return (mkApp arguments[arguments.size - 2]! (← interpretRead valueOf arguments.back!)).headBeta
-  | some ``Read.seq => return (mkApp (← interpretRead valueOf arguments[arguments.size - 2]!)
-      (← interpretRead valueOf (mkApp arguments.back! (.const ``Unit.unit [])).headBeta)).headBeta
-  | _ => throwError "togepi can't check this read at compile time:{indentExpr read}"
 
 meta partial def closed (unknown : FVarId → Bool) (e : Expr) : MetaM (Option Expr) := do
   let e ← instantiateMVars e
@@ -297,56 +302,163 @@ meta partial def listElements (list : Expr) : MetaM (List Expr) := do
   | some ``List.nil => return []
   | _ => throwError "togepi can't enumerate the reads of this manifest at compile time:{indentExpr list}"
 
-meta def readOutcomes (leaves : List Expr) (k : List (Expr × Expr) → Array (Expr × Expr) → MetaM Unit) :
-    MetaM Unit := do
-  let rec go : List Expr → List (Expr × Expr) → Array (Expr × Expr) → MetaM Unit
-    | [], assigned, unknowns => k assigned unknowns
-    | leaf :: rest, assigned, unknowns => do
-      let .app _ type ← whnf (← inferType leaf) | throwError "unexpected read type"
-      if leaf.isAppOf ``Kubeconfig.read? then
-        let .app _ inner ← whnf type | throwError "unexpected optional read type"
-        go rest ((leaf, ← mkAppOptM ``Option.none #[inner]) :: assigned) unknowns
-        withLocalDeclD `present inner fun present => do
-          go rest ((leaf, ← mkAppM ``Option.some #[present]) :: assigned) (unknowns.push (present, leaf))
-      else
-        withLocalDeclD `read type fun value => go rest ((leaf, value) :: assigned) (unknowns.push (value, leaf))
-  go leaves [] #[]
+meta def isLeafRun (e : Expr) : Bool := e.isAppOfArity ``Read.run 3 && readLeaf e.appFn!.appArg!
 
-meta partial def checkDeferred (static : Expr) (shapes : List Expr) (unknowns : Array (Expr × Expr)) :
-    List Expr → MetaM Unit
-  | [] => do
-    let all ← shapes.foldlM (fun all more => mkAppM ``List.append #[all, more])
-      (← mkAppM ``List.map #[.const ``AnyObject.shape [], static])
+meta partial def runForm (lookup read : Expr) : MetaM Expr := do
+  let read ← whnf read
+  if readLeaf read then return ← mkAppM ``Read.run #[read, lookup]
+  let arguments := read.getAppArgs
+  match read.getAppFn.constName? with
+  | some ``Read.pure => mkAppM ``Option.some #[arguments.back!]
+  | some ``Read.map => mkAppM ``Functor.map #[arguments[arguments.size - 2]!, ← runForm lookup arguments.back!]
+  | some ``Read.seq => mkAppM ``Seq.seq #[← runForm lookup arguments[arguments.size - 2]!,
+      .lam `_ (.const ``Unit []) (← runForm lookup (mkApp arguments.back! (.const ``Unit.unit [])).headBeta) .default]
+  | _ => throwError "togepi can't check this read at compile time:{indentExpr read}"
+
+meta def objectsNil : Expr := mkApp (.const ``List.nil [0]) (.const ``AnyObject [])
+
+meta def unfoldLevel (lookup fuel list : Expr) : MetaM Expr := do
+  let rest := mkApp2 (.const ``Deferred.resolveAll []) lookup fuel
+  (← listElements list).foldrM (init := objectsNil) fun deferred tail => do
+    let resolved ← mkAppM ``Functor.map #[mkApp (.const ``Deferred.expand []) deferred,
+      ← runForm lookup (← mkAppM ``Deferred.read #[deferred])]
+    mkAppM ``HAppend.hAppend #[mkApp2 (.const ``Deferred.step []) rest resolved, tail]
+
+meta def reduceSteps (objects : Expr) : MetaM Expr :=
+  Meta.transform objects (post := fun e => do
+    unless e.isAppOfArity ``Deferred.step 2 do return .continue
+    let resolved ← whnf e.appArg!
+    if resolved.isAppOf ``Option.none then return .done objectsNil
+    unless resolved.isAppOf ``Option.some do throwError "togepi can't check this read at compile time:{indentExpr e.appArg!}"
+    let pair ← whnf resolved.appArg!
+    let declared := pair.appFn!.appArg!
+    let nested := pair.appArg!
+    if (← whnf nested).isAppOf ``List.nil then return .done declared
+    return .done (← mkAppM ``HAppend.hAppend #[declared, mkApp e.appFn!.appArg! nested]))
+
+structure Reached where
+  key : List (Option String)
+  cluster : Expr
+  contents : Expr
+
+meta def Reached.ofFields : List (Option String) → List Reached
+  | context :: path :: name :: contents :: rest =>
+    ⟨[context, path, name], mkAppN (.const ``Kubeconfig.mk []) #[toExpr context, toExpr path, toExpr name, toExpr contents],
+      toExpr contents⟩ :: Reached.ofFields rest
+  | _ => []
+
+meta def reachedIn (objects : Expr) : MetaM (List Reached) := do
+  (← listElements objects).filterMapM fun o => do
+    let cluster ← whnf (mkApp (.const ``AnyObject.cluster []) o)
+    unless cluster.isAppOf ``Option.some do return none
+    let cluster ← whnf cluster.appArg!
+    let fields := cluster.getAppArgs
+    let some identity ← closed (fun _ => true) (← mkListLit (← mkAppM ``Option #[.const ``String []]) fields[:3].toArray.toList)
+      | throwError "togepi can't tell which cluster this is at compile time:{indentExpr cluster}"
+    return some ⟨← evalFields identity, cluster, fields[3]!⟩
+
+meta def mergeReached (all : List Reached) : MetaM (List Reached) :=
+  all.foldlM (init := []) fun merged entry => do
+    match merged.find? (·.key == entry.key) with
+    | none => return merged ++ [entry]
+    | some existing =>
+      unless ← isDefEq existing.contents entry.contents do
+        let name := (entry.key[2]?.join <|> entry.key[0]?.join).getD "current context"
+        throwError "cluster {name} is reached through more than one kubeconfig"
+      return merged
+
+meta def reachProof (objects : Expr) (entries : List Reached) : MetaM Expr := do
+  let kubeconfig := mkApp (.const ``Option [0]) (.const ``Kubeconfig [])
+  let reach ← withLocalDeclD `cluster kubeconfig fun cluster => do
+    let body ← entries.foldrM (init := cluster) fun entry rest => do
+      let key ← mkAppM ``Option.some #[mkAppN (.const ``Kubeconfig.mk []) (entry.cluster.getAppArgs[:3].toArray.push
+        (mkApp (.const ``Option.none [0]) (.const ``String [])))]
+      mkAppM ``ite #[← mkEq cluster key, ← mkAppM ``Option.some #[entry.cluster], rest]
+    mkLambdaFVars #[cluster] body
+  let some (.app (.app (.const ``Exists _) type) predicate) ← unfoldDefinition? (mkApp (.const ``Bundle.Reachable []) objects)
+    | throwError "unexpected reachability statement"
+  let .app (.app (.app (.const ``Eq _) listType) clusters) _ := (mkApp predicate reach).headBeta
+    | throwError "unexpected reachability statement"
+  return mkAppN (.const ``Exists.intro [1]) #[type, predicate, reach, mkApp2 (.const ``Eq.refl [1]) listType clusters]
+
+structure Proving where
+  static : Expr
+  lint : Bool
+  reached : List Reached
+
+meta def Proving.goal (proving : Proving) (objects : Expr) : MetaM Expr := do
+  return mkApp (.const ``Bundle.Valid []) (← mkAppM ``HAppend.hAppend #[proving.static, objects])
+
+meta def Proving.finish (proving : Proving) (unknowns : Array (Expr × Expr)) (objects : Expr) (top : Bool) : MetaM Expr := do
+  let shapes ← closedShape unknowns (← mkAppM ``List.map #[.const ``AnyObject.shape [], objects])
+  if proving.lint then
+    let all ← mkAppM ``List.append #[← mkAppM ``List.map #[.const ``AnyObject.shape [], proving.static], shapes]
     let problems ← evalProblems (mkApp (.const ``Bundle.problems []) all)
     unless problems.isEmpty do
-      throwError "invalid bundle once its reads resolve:\n{String.intercalate "\n" problems}"
-  | entry :: rest => do
-    let read ← mkAppM ``Deferred.read #[entry]
-    let leaves := (← readLeaves read).eraseDups
-    readOutcomes leaves fun assigned fresh => do
-      let valueOf (leaf : Expr) : MetaM Expr := do
-        let some (_, value) := assigned.find? fun (candidate, _) => candidate == leaf
-          | throwError "unexpected read:{indentExpr leaf}"
-        return value
-      let expanded ← mkAppM ``Deferred.expand #[entry, ← interpretRead valueOf read]
-      let unknowns := unknowns ++ fresh
-      let objects ← closedShape unknowns
-        (← mkAppM ``List.map #[.const ``AnyObject.shape [], ← mkAppM ``Prod.fst #[expanded]])
-      let nested ← listElements (← mkAppM ``Prod.snd #[expanded])
-      checkDeferred static (shapes ++ [objects]) unknowns (rest ++ nested)
+      throwError "invalid bundle{if top then "" else " once its reads resolve"}:\n{String.intercalate "\n" problems}"
+  let all ← mkAppM ``HAppend.hAppend #[proving.static, objects]
+  let entries ← mergeReached (← if proving.lint then (proving.reached ++ ·) <$> reachedIn objects else reachedIn all)
+  let consistent := mkApp (.const ``Bundle.Consistent []) (← mkAppM ``List.map #[.const ``AnyObject.shape [], all])
+  return mkAppN (.const ``And.intro []) #[consistent, mkApp (.const ``Bundle.Reachable []) all,
+    ← mkDecideProof consistent, ← reachProof all entries]
 
-elab "valid_reads" : tactic => do
+meta def Proving.caseOption (proving : Proving) (objects major valueType : Expr)
+    (branch : Expr → Option Expr → MetaM Expr) : MetaM Expr := do
+  let substitute (value : Expr) := objects.replace fun e => if e == major then some value else none
+  let motive ← withLocalDeclD `outcome (mkApp (.const ``Option [0]) valueType) fun outcome => do
+    mkLambdaFVars #[outcome] (← proving.goal (substitute outcome))
+  let absent ← branch (substitute (mkApp (.const ``Option.none [0]) valueType)) none
+  let present ← withLocalDeclD `value valueType fun value => do
+    mkLambdaFVars #[value] (← branch (substitute (mkApp2 (.const ``Option.some [0]) valueType value)) (some value))
+  return mkAppN (.const ``Option.casesOn [0, 0]) #[valueType, motive, major, absent, present]
+
+meta partial def Proving.split (proving : Proving) (unknowns : Array (Expr × Expr)) (objects : Expr)
+    (k : Array (Expr × Expr) → Expr → MetaM Expr) : MetaM Expr := do
+  let some run := objects.find? isLeafRun | k unknowns objects
+  let leaf := run.appFn!.appArg!
+  let .app _ valueType ← whnf (← inferType run) | throwError "unexpected read type"
+  proving.caseOption objects run valueType fun objects value => do
+    let some value := value | proving.split unknowns objects k
+    let .app (.const ``Option _) inner ← whnf valueType | proving.split (unknowns.push (value, leaf)) objects k
+    proving.caseOption objects value inner fun objects present => do
+      proving.split ((present.map (unknowns.push ⟨·, leaf⟩)).getD unknowns) objects k
+
+meta partial def Proving.level (proving : Proving) (lookup : Expr) (unknowns : Array (Expr × Expr)) (objects : Expr)
+    (top : Bool) : MetaM Expr := do
+  let some node := objects.find? (·.isAppOfArity ``Deferred.resolveAll 3) | proving.finish unknowns objects top
+  let fuel := node.appFn!.appArg!
+  let nodes (replacement : Expr → MetaM Expr) := Meta.transform objects (post := fun e => do
+    if e.isAppOfArity ``Deferred.resolveAll 3 then return .done (← replacement e.appArg!) else return .continue)
+  let motive ← mkLambdaFVars #[fuel] (← proving.goal objects)
+  let exhausted ← proving.finish unknowns (← nodes fun _ => pure objectsNil) top
+  let next ← withLocalDeclD `fuel (.const ``Nat []) fun next => do
+    let unfolded ← nodes (unfoldLevel lookup next)
+    mkLambdaFVars #[next] (← proving.split unknowns unfolded fun unknowns objects => do
+      proving.level lookup unknowns (← reduceSteps objects) false)
+  return mkAppN (.const ``Nat.casesOn [0]) #[motive, fuel, exhausted, next]
+
+elab "valid_manifest" : tactic => do
   let target ← instantiateMVars (← getMainTarget)
   if target.hasSyntheticSorry then return ← admitGoal (← getMainGoal)
-  let deferred ← listElements target.appArg!
-  unless deferred.isEmpty do checkDeferred target.appFn!.appArg! [] #[] deferred
-  evalTactic (← `(tactic| trivial))
+  let static := target.appFn!.appArg!
+  let deferred := target.appArg!
+  let lint := !(static.hasFVar || static.hasMVar || deferred.hasFVar || deferred.hasMVar)
+  let reached ← if lint then Reached.ofFields <$> evalFields (mkApp (.const ``Bundle.reached []) static) else pure []
+  let proving : Proving := ⟨static, lint, reached⟩
+  let proof ← if (← listElements deferred).isEmpty then
+      mkAppM ``Manifest.Valid.static #[← proving.finish #[] objectsNil true]
+    else
+      let lookupType ← mkArrow (.const ``LiveObject []) (mkApp (.const ``Option [0]) (.const ``Lean.Json []))
+      withLocalDeclD `lookup lookupType fun lookup => withLocalDeclD `fuel (.const ``Nat []) fun fuel => do
+        let objects := mkApp3 (.const ``Deferred.resolveAll []) lookup fuel deferred
+        mkLambdaFVars #[lookup, fuel] (← proving.level lookup #[] objects true)
+  (← getMainGoal).assign proof
+  replaceMainGoal []
 
 structure Manifest where
   bundle : Bundle
   deferred : List Deferred := []
-  valid : Bundle.Valid bundle.objects := by valid_bundle
-  checked : Deferred.Checked bundle.objects deferred := by valid_reads
+  valid : Manifest.Valid bundle.objects deferred := by valid_manifest
 
 instance : ToJson Manifest where
   toJson m := toJson m.bundle

@@ -337,31 +337,22 @@ structure Resolution where
 
 def Manifest.resolve (manifest : Manifest) : IO Resolution := do
   let mut fetched : List (LiveObject × Option Json) := []
-  let mut objects := manifest.bundle.objects
-  let mut pending := manifest.deferred
-  let mut progressed := true
-  while progressed do
-    progressed := false
-    let mut waiting := []
-    for deferred in pending do
-      for live in deferred.read.reads do
-        unless fetched.any (·.1 == live) do fetched := fetched ++ [(live, ← live.cluster.fetch live.id)]
-      let known := fetched
-      match deferred.resolve fun live => (known.find? (·.1 == live)).bind (·.2) with
-      | some (resolved, nested) =>
-        objects := objects ++ resolved
-        waiting := waiting ++ nested
-        progressed := true
-      | none => waiting := waiting ++ [deferred]
-    pending := waiting
-  let lookup (live : LiveObject) := (fetched.find? (·.1 == live)).bind (·.2)
-  let waiting := pending.flatMap fun deferred =>
+  let mut fuel := 0
+  repeat
+    let known := fetched
+    let lookup (live : LiveObject) := (known.find? (·.1 == live)).bind (·.2)
+    let unresolved := Deferred.unresolved lookup fuel manifest.deferred
+    let missing := (unresolved.flatMap (·.read.reads)).eraseDups.filter fun live => !known.any (·.1 == live)
+    if missing.isEmpty then
+      if unresolved.any (·.resolve lookup |>.isSome) then fuel := fuel + 1 else break
+    else
+      for live in missing do fetched := fetched ++ [(live, ← live.cluster.fetch live.id)]
+  let known := fetched
+  let lookup (live : LiveObject) := (known.find? (·.1 == live)).bind (·.2)
+  let waiting := (Deferred.unresolved lookup fuel manifest.deferred).flatMap fun deferred =>
     let absent := deferred.read.reads.filter (lookup · |>.isNone)
     if absent.isEmpty then deferred.read.reads.map (s!"{·} to have the expected contents") else absent.map toString
-  let problems := Bundle.problems objects
-  unless problems.isEmpty do
-    throw <| .userError s!"invalid manifest once its reads resolved:\n{"\n".intercalate problems}"
-  return ⟨objects, waiting.eraseDups⟩
+  return ⟨manifest.bundle.objects ++ Deferred.resolveAll lookup fuel manifest.deferred, waiting.eraseDups⟩
 
 def Target.heading (target : Target) (named : Bool) (output : String) : String :=
   if named && !output.isEmpty then s!"# {target.cluster}\n{output}" else output
