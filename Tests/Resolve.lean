@@ -32,7 +32,10 @@ def versions := (chartVersions "https://helm.cilium.io" "cilium" index).toOption
   let some requirement := Requirement.parse? "~3" | return ""
   choose "cilium" "~3" requirement (versions.map ChartVersion.version)
 
-#guard lockfileYaml [("cilium", ⟨"~1.20", ⟨"1.20.5", "1.20.5"⟩, [⟨"https://helm.cilium.io/cilium-1.20.5.tgz", "abc"⟩]⟩)] ==
+#guard lockfileYaml [("cilium", { requested := "~1.20", resolved := ⟨"1.20.5", "1.20.5"⟩, artifacts := [⟨"https://helm.cilium.io/cilium-1.20.5.tgz", "abc"⟩] })] ==
   "dependencies:\n  cilium:\n    appVersion: \"1.20.5\"\n    artifacts:\n      - sha256: abc\n        url: https://helm.cilium.io/cilium-1.20.5.tgz\n    requested: ~1.20\n    version: \"1.20.5\"\n"
+
+#guard lockfileYaml [("ceph", { requested := "~20.2", resolved := ⟨"v20.2.5", "v20.2.5"⟩, artifacts := [], image := some ⟨"quay.io/ceph/ceph", "v20.2.5", "sha256:abc"⟩ })] ==
+  "dependencies:\n  ceph:\n    appVersion: v20.2.5\n    image:\n      digest: sha256:abc\n      repository: quay.io/ceph/ceph\n      tag: v20.2.5\n    requested: ~20.2\n    version: v20.2.5\n"
 
 end Tests.Resolve

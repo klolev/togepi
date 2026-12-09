@@ -3,6 +3,7 @@ module
 public import Lean.Data.Json
 public import Togepi.Core.Kind
 public import Togepi.Core.Variables
+public import Togepi.Core.Image
 
 @[expose] public section
 
@@ -243,17 +244,27 @@ def releaseEntry (lookup : Bool) (object : Json) (index : Nat) : Except String S
   let ns := ((str? metadata "namespace").map (s!"some {placed ·}")).getD "none"
   return s!"    \{ id := ⟨⟨{literal group}, {literal version}, {literal kind}⟩, {placed name}, {ns}⟩, json := documents.getD {index} .null{if lookup then ", chart := some (chart ns)" else ""} }"
 
-def releaseModule (moduleName : String) (objects : List Json) (lookup : Option (String × String × Json)) :
-    Except String String := do
+def versionDefinition : Option String → String
+  | some version => s!"def version : String := {literal version}\n\n"
+  | none => ""
+
+def pinModule (moduleName version : String) (image : Option Image) : String :=
+  let image := (image.map fun image =>
+    s!"def image : Image := ⟨{literal image.repository}, {literal image.tag}, {literal image.digest}⟩\n\n").getD ""
+  s!"import Togepi\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}{image}end {moduleName}\n"
+
+def releaseModule (moduleName : String) (objects : List Json) (lookup : Option (String × String × Json))
+    (version : Option String := none) : Except String String := do
   let entries ← objects.zipIdx.mapM fun (object, index) => releaseEntry lookup.isSome object index
   let chart := match lookup with
     | some (archive, release, values) =>
       s!"def chart (ns : Namespace) : Chart :=\n  \{ archive := {literal archive}, release := {literal release}, releaseNamespace := ns\n    values := (Json.parse {literal values.compress}).toOption.getD .null }\n\n"
     | none => ""
   let json := (Json.arr objects.toArray).compress
-  return s!"import Togepi\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\ndef source : String := {literal json}\n\ndef placed (ns : Namespace) (text : String) : String := text.replace {literal releaseNamespace} ns\n\n{chart}def bundle (ns : Namespace) : Bundle :=\n  let documents := match Json.parse (placed ns source) with\n    | .ok (.arr documents) => documents.toList\n    | _ => []\n  ⟨[\n{",\n".intercalate entries}]⟩\n\ndef release : Namespaced Unit := fun ns => Builder.emit (bundle ns).objects\n\nend {moduleName}\n"
+  return s!"import Togepi\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition version}def source : String := {literal json}\n\ndef placed (ns : Namespace) (text : String) : String := text.replace {literal releaseNamespace} ns\n\n{chart}def bundle (ns : Namespace) : Bundle :=\n  let documents := match Json.parse (placed ns source) with\n    | .ok (.arr documents) => documents.toList\n    | _ => []\n  ⟨[\n{",\n".intercalate entries}]⟩\n\ndef release : Namespaced Unit := fun ns => Builder.emit (bundle ns).objects\n\nend {moduleName}\n"
 
-def bundleModule (moduleName : String) (text : String) (objects : List Json) (substitute : Bool) : Except String String := do
+def bundleModule (moduleName : String) (text : String) (objects : List Json) (substitute : Bool)
+    (version : Option String := none) : Except String String := do
   let entries ← objects.zipIdx.mapM fun (object, index) => objectEntry object index substitute
   let list := "[\n" ++ ",\n".intercalate entries ++ "]"
   if substitute then
@@ -262,9 +273,9 @@ def bundleModule (moduleName : String) (text : String) (objects : List Json) (su
       | some d => s!"  {identifier p.name} : String := {literal d}\n"
       | none => s!"  {identifier p.name} : String\n"
     let values := ", ".intercalate (ps.map fun p => s!"({literal p.name}, vars.{identifier p.name})")
-    return s!"import Togepi\nimport Togepi.Core.YamlParse\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\nstructure Variables where\n{String.join fields}\ndef source : String := {literal text}\n\ndef bundle (vars : Variables) : Bundle :=\n  let documents := (Yaml.parse (substituteVariables source [{values}])).toOption.getD []\n  ⟨{list}⟩\n\nend {moduleName}\n"
+    return s!"import Togepi\nimport Togepi.Core.YamlParse\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition version}structure Variables where\n{String.join fields}\ndef source : String := {literal text}\n\ndef bundle (vars : Variables) : Bundle :=\n  let documents := (Yaml.parse (substituteVariables source [{values}])).toOption.getD []\n  ⟨{list}⟩\n\nend {moduleName}\n"
   else
     let json := (Json.arr objects.toArray).compress
-    return s!"import Togepi\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\ndef source : String := {literal json}\n\ndef bundle : Bundle :=\n  let documents := match Json.parse source with\n    | .ok (.arr documents) => documents.toList\n    | _ => []\n  ⟨{list}⟩\n\nend {moduleName}\n"
+    return s!"import Togepi\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition version}def source : String := {literal json}\n\ndef bundle : Bundle :=\n  let documents := match Json.parse source with\n    | .ok (.arr documents) => documents.toList\n    | _ => []\n  ⟨{list}⟩\n\nend {moduleName}\n"
 
 end Togepi.Codegen

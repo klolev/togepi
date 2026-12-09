@@ -3,6 +3,7 @@ module
 public import Togepi.Core.KeyMap
 public import Togepi.Core.Check
 public import Togepi.Semver
+public import Togepi.Core.Image
 
 @[expose] public section
 
@@ -29,7 +30,8 @@ structure Release where
 
 inductive Source
   | helm (repository chart : String) (release : Release := {})
-  | github (repository asset : String)
+  | github (repository : String) (asset : Option String := none)
+  | image (repository : String)
   | url (locations : Resolved → List String)
 
 structure Dependency where

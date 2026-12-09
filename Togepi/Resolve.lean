@@ -3,6 +3,7 @@ module
 public import Togepi.Dependencies
 public import Togepi.Core.Yaml
 public import Togepi.Core.YamlParse
+public import Togepi.Core.Object
 
 @[expose] public section
 
@@ -20,11 +21,16 @@ structure Locked where
   requested : String
   resolved : Resolved
   artifacts : List Artifact
+  image : Option Image := none
+
+instance : ToJson Image where
+  toJson image := Json.mkObj
+    [("repository", toJson image.repository), ("tag", toJson image.tag), ("digest", toJson image.digest)]
 
 instance : ToJson Locked where
-  toJson l := Json.mkObj
+  toJson l := compactObject
     [ ("requested", toJson l.requested), ("version", toJson l.resolved.version)
-    , ("appVersion", toJson l.resolved.appVersion), ("artifacts", toJson l.artifacts) ]
+    , ("appVersion", toJson l.resolved.appVersion), ("artifacts", toJson l.artifacts), ("image", toJson l.image) ]
 
 def lockfileYaml (locked : List (String × Locked)) : String :=
   (Json.mkObj [("dependencies", Json.mkObj (locked.map fun (name, l) => (name, toJson l)))]).toYaml
@@ -76,6 +82,99 @@ def githubTags (repository : String) : IO (List String) := do
   let .arr releases := releases | throw <| .userError s!"unexpected GitHub response for {repository}"
   return releases.toList.filterMap fun release => (release.getObjValAs? String "tag_name").toOption
 
+structure Response where
+  status : Nat
+  headers : List (String × String)
+  body : String
+
+def Response.parse (output : String) : Response :=
+  let rec split (head : String) : List String → String × String
+    | next :: rest => if next.startsWith "HTTP/" then split next rest else (head, "\r\n\r\n".intercalate (next :: rest))
+    | [] => (head, "")
+  let (head, body) := match output.splitOn "\r\n\r\n" with
+    | head :: rest => split head rest
+    | [] => ("", "")
+  let lines := head.splitOn "\r\n"
+  let status := (((lines.headD "").splitOn " ")[1]?.bind (·.toNat?)).getD 0
+  let headers := lines.tail.filterMap fun line => match line.splitOn ":" with
+    | name :: value => some (name.toLower, (":".intercalate value).trimAscii.toString)
+    | [] => none
+  ⟨status, headers, body⟩
+
+def request (url : String) (headers : List String) (head : Bool := false) : IO Response := do
+  let flags := #["-sS", "-i", "--retry", "2"] ++ (if head then #["-I"] else #[])
+  Response.parse <$> run "curl" (flags ++ (headers.toArray.flatMap fun h => #["-H", h]) ++ #[url])
+
+structure Registry where
+  host : String
+  name : String
+
+def Registry.of (repository : String) : Registry :=
+  match repository.splitOn "/" with
+  | first :: rest@(_ :: _) =>
+    if first == "docker.io" then ⟨"registry-1.docker.io", "/".intercalate (if rest.length == 1 then "library" :: rest else rest)⟩
+    else if first.contains '.' || first.contains ':' || first == "localhost" then ⟨first, "/".intercalate rest⟩
+    else ⟨"registry-1.docker.io", repository⟩
+  | _ => ⟨"registry-1.docker.io", s!"library/{repository}"⟩
+
+def challengeParameters (header : String) : List (String × String) :=
+  ((header.drop "Bearer ".length).toString.splitOn ",").filterMap fun part => match part.splitOn "=" with
+    | [key, value] => some (key.trimAscii.toString, value.trimAscii.toString.replace "\"" "")
+    | _ => none
+
+def registryToken (registry : Registry) (challenge : String) : IO String := do
+  let parameters := challengeParameters challenge
+  let some realm := parameters.lookup "realm" | throw <| .userError s!"{registry.host}: unsupported authentication {challenge}"
+  let scope := (parameters.lookup "scope").getD s!"repository:{registry.name}:pull"
+  let query := "&".intercalate (((parameters.lookup "service").map (s!"service={·}")).toList ++ [s!"scope={scope}"])
+  let response ← IO.ofExcept <| Json.parse (← fetchText s!"{realm}?{query}")
+  let some token := (response.getObjValAs? String "token").toOption <|> (response.getObjValAs? String "access_token").toOption
+    | throw <| .userError s!"{registry.host}: no token in the authentication response"
+  return token
+
+def registryRequest (registry : Registry) (path : String) (headers : List String) (token : Option String)
+    (head : Bool := false) : IO (Response × Option String) := do
+  let url := s!"https://{registry.host}{path}"
+  let authorized (token : Option String) := headers ++ (token.map (s!"Authorization: Bearer {·}")).toList
+  let response ← request url (authorized token) head
+  unless response.status == 401 do return (response, token)
+  let some challenge := response.headers.lookup "www-authenticate" | return (response, token)
+  let token ← registryToken registry challenge
+  return (← request url (authorized (some token)) head, some token)
+
+def nextPage (headers : List (String × String)) : Option String := do
+  let link ← headers.lookup "link"
+  guard ((link.splitOn "rel=\"next\"").length > 1)
+  let start ← (link.splitOn "<")[1]?
+  (start.splitOn ">").head?
+
+def imageTags (repository : String) : IO (List String) := do
+  let registry := Registry.of repository
+  let rec pages : Nat → String → Option String → List String → IO (List String)
+    | 0, _, _, tags => return tags
+    | fuel + 1, path, token, tags => do
+      let (response, token) ← registryRequest registry path [] token
+      unless response.status == 200 do
+        throw <| .userError s!"{repository}: listing tags returned HTTP {response.status}"
+      let json ← IO.ofExcept (Json.parse response.body)
+      let tags := tags ++ ((json.getObjValAs? (List String) "tags").toOption.getD [])
+      match nextPage response.headers with
+      | some next => pages fuel next token tags
+      | none => return tags
+  pages 1000 s!"/v2/{registry.name}/tags/list?n=1000" none []
+
+def manifestTypes : List String :=
+  [ "application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"
+  , "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json" ]
+
+def imageDigest (repository tag : String) : IO String := do
+  let registry := Registry.of repository
+  let (response, _) ← registryRequest registry s!"/v2/{registry.name}/manifests/{tag}"
+    [s!"Accept: {", ".intercalate manifestTypes}"] none (head := true)
+  let some digest := response.headers.lookup "docker-content-digest"
+    | throw <| .userError s!"{repository}:{tag}: the registry returned HTTP {response.status} without a digest"
+  return digest
+
 structure Resolver where
   indexes : List (String × Json) := []
   tags : List (String × List String) := []
@@ -121,17 +220,20 @@ def resolveOne (cache : System.FilePath) (name : String) (d : Dependency) : Reso
     if let some digest := chosen.digest then
       unless digest == artifact.sha256 do
         throw <| .userError s!"{name}: {chosen.url} has sha256 {artifact.sha256}, but the index says {digest}"
-    return ⟨requested, ⟨chosen.version, chosen.appVersion⟩, [artifact]⟩
+    return { requested, resolved := ⟨chosen.version, chosen.appVersion⟩, artifacts := [artifact] }
   | .github repository asset =>
     let tag ← choose name requested requirement (← releaseTags repository)
-    let artifact ← download s!"https://github.com/{repository}/releases/download/{tag}/{asset}" cache
-    return ⟨requested, ⟨tag, tag⟩, [artifact]⟩
+    let artifacts ← asset.toList.mapM fun asset => download s!"https://github.com/{repository}/releases/download/{tag}/{asset}" cache
+    return { requested, resolved := ⟨tag, tag⟩, artifacts }
+  | .image repository =>
+    let tag ← choose name requested requirement (← imageTags repository)
+    return { requested, resolved := ⟨tag, tag⟩, artifacts := [], image := some ⟨repository, tag, ← imageDigest repository tag⟩ }
   | .url locations =>
     let version ← match requirement with
       | .exact version => pure version
       | .range _ => throw <| .userError s!"{name}: url dependencies need an exact version"
     let resolved : Resolved := ⟨version, version⟩
-    return ⟨requested, resolved, ← (locations resolved).mapM (download · cache)⟩
+    return { requested, resolved, artifacts := ← (locations resolved).mapM (download · cache) }
 
 def resolveAll (dependencies : Dependencies) (cache : System.FilePath) : IO (List (String × Locked)) := do
   let rec loop : Nat → List (String × Dependency) → ResolveM Unit

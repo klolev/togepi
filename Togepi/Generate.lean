@@ -9,16 +9,23 @@ open Lean (Json)
 
 namespace Togepi
 
-def readLock (path : System.FilePath) : IO (List (String × List Artifact)) := do
+structure LockEntry where
+  version : String
+  artifacts : List Artifact
+  image : Option Image
+
+def readLock (path : System.FilePath) : IO (List (String × LockEntry)) := do
   let [lock] ← IO.ofExcept (Yaml.parse (← IO.FS.readFile path) (plainAsText := true))
     | throw <| .userError s!"{path} is not a single YAML document"
   let .ok (.obj dependencies) := lock.getObjVal? "dependencies" | return []
   return dependencies.toList.map fun (name, entry) =>
+    let text (json : Json) (field : String) := (json.getObjValAs? String field).toOption
     let artifacts := match entry.getObjVal? "artifacts" with
-      | .ok (.arr artifacts) => artifacts.toList.filterMap fun a => do
-        return ⟨← (a.getObjValAs? String "url").toOption, ← (a.getObjValAs? String "sha256").toOption⟩
+      | .ok (.arr artifacts) => artifacts.toList.filterMap fun a => return ⟨← text a "url", ← text a "sha256"⟩
       | _ => []
-    (name, artifacts)
+    let image := (entry.getObjVal? "image").toOption.bind fun image =>
+      return ⟨← text image "repository", ← text image "tag", ← text image "digest"⟩
+    (name, ⟨(text entry "version").getD "", artifacts, image⟩)
 
 def cachedArtifact (cache : System.FilePath) (artifact : Artifact) : IO System.FilePath := do
   let path := cache / artifact.sha256
@@ -55,14 +62,22 @@ def placeInRelease (objects : List Json) : List Json :=
     if clusterKinds.contains (kindOf object) || (metadata.getObjVal? "namespace").isOk then some object
     else some (object.setObjVal! "metadata" (metadata.setObjVal! "namespace" Codegen.releaseNamespace))
 
-def generate (dependencies : Dependencies) (lock : List (String × List Artifact)) (cache output : System.FilePath) :
+def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (cache output : System.FilePath) :
     IO (List String) := do
   if ← output.pathExists then IO.FS.removeDirAll output
   IO.FS.createDirAll output
   let mut modules := #[]
   for (name, d) in dependencies.entries.entries do
-    let some artifacts := lock.lookup name | throw <| .userError s!"{name} is not in togepi.lock; run togepi update"
+    let some locked := lock.lookup name | throw <| .userError s!"{name} is not in togepi.lock; run togepi update"
     let moduleName := s!"Vendor.{Codegen.pascal name}"
+    if let .image repository := d.source then
+      unless locked.image.any (·.repository == repository) do
+        throw <| .userError s!"{name}: togepi.lock has no image for {repository}; run togepi update"
+    if locked.artifacts.isEmpty then
+      IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") (Codegen.pinModule moduleName locked.version locked.image)
+      modules := modules.push moduleName
+      continue
+    let artifacts := locked.artifacts
     let directory := output / Codegen.pascal name
     let paths ← artifacts.mapM (cachedArtifact cache)
     let lookup := match d.source, paths with
@@ -81,11 +96,11 @@ def generate (dependencies : Dependencies) (lock : List (String × List Artifact
       IO.FS.writeFile (directory / s!"{kind}.lean") source
       modules := modules.push s!"{moduleName}.{kind}"
     if chart then
-      let source ← IO.ofExcept ((Codegen.releaseModule moduleName objects lookup).mapError (s!"{name}: {·}"))
+      let source ← IO.ofExcept ((Codegen.releaseModule moduleName objects lookup locked.version).mapError (s!"{name}: {·}"))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
       modules := modules.push moduleName
     else
-      let source ← IO.ofExcept ((Codegen.bundleModule moduleName text objects d.substituteVars).mapError (s!"{name}: {·}"))
+      let source ← IO.ofExcept ((Codegen.bundleModule moduleName text objects d.substituteVars locked.version).mapError (s!"{name}: {·}"))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
       modules := modules.push moduleName
   IO.FS.writeFile (output.withExtension "lean") (String.join (modules.toList.map (s!"import {·}\n")))
