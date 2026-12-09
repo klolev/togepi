@@ -97,3 +97,10 @@ def releaseSource (lookup : Option (String × String × Json)) : String :=
 #guard (placeInRelease rendered).map namespaceOf == [some "togepi-release-namespace", some "kube-system", none, none, none]
 
 end Tests.Codegen
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let tokens := (Parser.getTokenTable (← getEnv)).values.filter fun token => Togepi.Codegen.identifier token == token
+  unless tokens.isEmpty do throwError "tokens codegen would emit unescaped: {tokens}"
+
+#guard Togepi.Codegen.identifier "public" == "«public»"
