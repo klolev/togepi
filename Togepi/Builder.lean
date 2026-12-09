@@ -60,8 +60,8 @@ instance [Kind α] [∀ ns, ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims �
 
 instance : Coe (Namespace → Bundle) (Namespaced Unit) := ⟨fun f ns => Builder.emitIn ns (f ns).objects⟩
 
-def namespaced (ns : Namespace) (body : Namespaced Unit) : Builder Unit := ⟨do
-  unless Namespace.builtin.contains ns do (Builder.emit [Namespace.object ns]).state
+def namespaced (ns : Namespace) (body : Namespaced Unit) (labels : StringMap := {}) : Builder Unit := ⟨do
+  unless Namespace.builtin.contains ns do (Builder.emit [Namespace.object ns labels]).state
   let waits := (← get).waits
   (body ns).state
   modify ({ · with waits })⟩

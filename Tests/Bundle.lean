@@ -60,7 +60,7 @@ has type
 but is expected to have type
   Namespaced Unit
 in the application
-  namespaced "heck" role -/
+  @namespaced "heck" role -/
 #guard_msgs in
 example : Manifest := .of ado
   namespaced "heck" ado
@@ -73,7 +73,7 @@ has type
 but is expected to have type
   Namespaced Unit
 in the application
-  namespaced "heck" (webConfig "other") -/
+  @namespaced "heck" (webConfig "other") -/
 #guard_msgs in
 example : Manifest := .of ado
   namespaced "heck" ado
@@ -177,5 +177,14 @@ in the application
 example : Manifest := .of ado
   kubeconfig "eu" ado
     kubeconfig "us" (namespaced "web" (app "web"))
+
+end Tests.Bundle
+
+namespace Tests.Bundle
+
+def labelled : Manifest := .of (namespaced "storage" (labels := { "pod-security.kubernetes.io/enforce" := "privileged" }) (app "web"))
+
+#guard (labelled.bundle.objects.head?.map (·.json.getObjValD "metadata" |>.getObjValD "labels" |>.compress)) ==
+  some "{\"pod-security.kubernetes.io/enforce\":\"privileged\"}"
 
 end Tests.Bundle
