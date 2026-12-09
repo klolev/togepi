@@ -18,6 +18,7 @@ structure Deployment (L : Type) [Keys L] (ports : List String) (ns : Namespace) 
 instance [Keys L] : Kind (Deployment L ports) := ⟨⟨"apps", "v1", "Deployment"⟩⟩
 instance [Keys L] : Readiness (Deployment L ports) := ⟨some .rollout⟩
 instance [Keys L] : Workload (Deployment L ports) ports := ⟨(·.podSelector)⟩
+instance [Keys L] : PodSecurityChecks (Deployment L ports) := ⟨fun w => w.spec.podSecurityViolations⟩
 instance [Keys L] : ExclusiveClaims (Deployment L ports) :=
   ⟨fun {ns} d => PersistentVolumeClaim.ids ns d.spec.exclusiveClaims⟩
 

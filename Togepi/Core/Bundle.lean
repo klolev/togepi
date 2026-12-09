@@ -3,6 +3,7 @@ module
 public import Togepi.Core.Object
 public import Togepi.Core.Yaml
 public import Togepi.Admission
+public import Togepi.Core.PodSecurity
 
 @[expose] public section
 
@@ -112,15 +113,19 @@ structure AnyObject where
   readiness : Option ReadyCheck := none
   dependsOn : List ObjectId := []
   chart : Option Chart := none
+  podSecurity : List (PodSecurity.Level × String) := []
+  enforces : Option PodSecurity.Level := none
+  problems : List String := []
 
 def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|> o.id.readiness?
 
 
-instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] :
+instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] :
     CoeOut (Object (N := N) α ns l a) AnyObject :=
   ⟨fun o =>
     { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body
-      recreateOnChange := o.metadata.recreateOnChange, readiness := Readiness.readiness α }⟩
+      recreateOnChange := o.metadata.recreateOnChange, readiness := Readiness.readiness α
+      podSecurity := PodSecurityChecks.violations o.body }⟩
 
 def AnyObject.key (o : AnyObject) : Option Kubeconfig × ObjectId := (o.cluster, o.id)
 
@@ -146,7 +151,17 @@ def Kubeconfig.identity (cluster : Kubeconfig) : Kubeconfig := { cluster with co
 
 def AnyObject.shape (o : AnyObject) : AnyObject :=
   { id := o.id, json := .null, exclusiveClaims := o.exclusiveClaims, declaredIn := o.declaredIn
-    cluster := o.cluster.map (·.identity) }
+    cluster := o.cluster.map (·.identity), podSecurity := o.podSecurity, enforces := o.enforces
+    problems := o.problems }
+
+def Bundle.podSecurityViolations (objects : List AnyObject) : List String :=
+  objects.flatMap fun o => match o.id.ns with
+    | none => []
+    | some ns =>
+      match (objects.find? fun n => n.id.isNamespace && n.id.name == ns && n.cluster == o.cluster).bind (·.enforces) with
+      | none => []
+      | some level => o.podSecurity.filterMap fun (required, message) =>
+        if required.rank ≤ level.rank then some s!"{o.id}: {message} (namespace {ns} enforces {level.name})" else none
 
 def Bundle.Consistent (objects : List AnyObject) : Prop :=
   (objects.map (·.key)).Nodup ∧ (objects.flatMap (·.claimKeys)).Nodup
@@ -154,6 +169,8 @@ def Bundle.Consistent (objects : List AnyObject) : Prop :=
     ∧ (Bundle.declaredNamespaces objects).filter Namespace.builtin.contains = []
     ∧ objects.any (·.misplaced) = false
     ∧ (Bundle.unclustered objects).isEmpty = true
+    ∧ Bundle.podSecurityViolations objects = []
+    ∧ objects.flatMap (·.problems) = []
 
 instance : Decidable (Bundle.Consistent objects) := by unfold Bundle.Consistent; infer_instance
 
@@ -191,6 +208,8 @@ def Bundle.problems (objects : List AnyObject) : List String :=
       let place := (o.id.ns.map (s!"in namespace {·}")).getD "cluster-scoped"
       s!"{o.id} is {place} but declared in namespace {o.declaredIn.getD ""}")
     ++ (Bundle.unclustered objects).map (s!"{·.id} is outside every kubeconfig block, but other objects are in one")
+    ++ Bundle.podSecurityViolations objects
+    ++ objects.flatMap (·.problems)
 
 open Lean Elab Tactic Meta
 

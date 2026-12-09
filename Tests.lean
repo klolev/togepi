@@ -20,3 +20,4 @@ import Tests.Admission
 import Tests.Read
 import Tests.Ado
 import Tests.Registry
+import Tests.PodSecurity

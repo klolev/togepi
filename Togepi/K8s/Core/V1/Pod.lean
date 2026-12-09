@@ -228,6 +228,33 @@ structure PodSpec (ports : List String) (ns : Namespace) where
   portsMatch : PortsMatch ports (Container.portNames containers) := by ports_match
   distinctPorts : DistinctPorts (Container.portEntries containers) := by distinct_ports
 
+def baselineCapabilities : List String :=
+  [ "AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD", "NET_BIND_SERVICE", "SETFCAP", "SETGID"
+  , "SETPCAP", "SETUID", "SYS_CHROOT" ]
+
+def PodSpec.podSecurityViolations (s : PodSpec ports ns) : List (PodSecurity.Level × String) :=
+  let pod := s.securityContext
+  let check (level : PodSecurity.Level) (satisfied : Bool) (message : String) := if satisfied then [] else [(level, message)]
+  check .baseline (pod.seccompProfile != some .unconfined) "the pod must not use an Unconfined seccompProfile"
+  ++ check .restricted (pod.runAsUser != some 0) "the pod must not set runAsUser: 0"
+  ++ s.containers.entries.flatMap fun (name, c) =>
+    let context := c.securityContext
+    let container (message : String) := s!"container {name} {message}"
+    check .baseline (context.privileged != some true) (container "must not be privileged")
+    ++ check .baseline (context.capabilities.add.all baselineCapabilities.contains)
+      (container "may only add capabilities allowed by baseline")
+    ++ check .baseline (context.seccompProfile != some .unconfined) (container "must not use an Unconfined seccompProfile")
+    ++ check .restricted (context.allowPrivilegeEscalation == some false)
+      (container "must set allowPrivilegeEscalation: false")
+    ++ check .restricted ((context.runAsNonRoot <|> pod.runAsNonRoot) == some true)
+      (container "must set runAsNonRoot: true, itself or through the pod")
+    ++ check .restricted (context.runAsUser != some 0) (container "must not set runAsUser: 0")
+    ++ check .restricted ((context.seccompProfile <|> pod.seccompProfile).any (· != .unconfined))
+      (container "must set seccompProfile to RuntimeDefault or Localhost, itself or through the pod")
+    ++ check .restricted (context.capabilities.drop.contains "ALL") (container "must drop ALL capabilities")
+    ++ check .restricted (context.capabilities.add.all (· == "NET_BIND_SERVICE"))
+      (container "may only add the NET_BIND_SERVICE capability")
+
 def PodSpec.containerPorts (s : PodSpec ports ns) : List (String × Nat) :=
   Container.portEntries s.containers
 
@@ -257,6 +284,7 @@ instance : ToJson (Pod ports ns) := ⟨fun p => Json.mkObj [("spec", toJson p.sp
 
 instance : Kind (Pod ports) := ⟨⟨"", "v1", "Pod"⟩⟩
 instance : Readiness (Pod ports) := ⟨some (.condition "Ready")⟩
+instance : PodSecurityChecks (Pod ports) := ⟨fun p => p.spec.podSecurityViolations⟩
 instance : ExclusiveClaims (Pod ports) := ⟨fun {ns} p => PersistentVolumeClaim.ids ns p.spec.exclusiveClaims⟩
 
 end Togepi

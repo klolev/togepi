@@ -182,9 +182,9 @@ end Tests.Bundle
 
 namespace Tests.Bundle
 
-def labelled : Manifest := .of (namespaced "storage" (labels := { "pod-security.kubernetes.io/enforce" := "privileged" }) (app "web"))
+def labelled : Manifest := .of (namespaced "storage" (labels := { "team" := "home" }) (app "web"))
 
 #guard (labelled.bundle.objects.head?.map (·.json.getObjValD "metadata" |>.getObjValD "labels" |>.compress)) ==
-  some "{\"pod-security.kubernetes.io/enforce\":\"privileged\"}"
+  some "{\"team\":\"home\"}"
 
 end Tests.Bundle

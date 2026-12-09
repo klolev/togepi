@@ -17,6 +17,7 @@ structure DaemonSet (L : Type) [Keys L] (ports : List String) (ns : Namespace) e
 instance [Keys L] : Kind (DaemonSet L ports) := ⟨⟨"apps", "v1", "DaemonSet"⟩⟩
 instance [Keys L] : Readiness (DaemonSet L ports) := ⟨some .rollout⟩
 instance [Keys L] : Workload (DaemonSet L ports) ports := ⟨(·.podSelector)⟩
+instance [Keys L] : PodSecurityChecks (DaemonSet L ports) := ⟨fun w => w.spec.podSecurityViolations⟩
 instance [Keys L] : ExclusiveClaims (DaemonSet L ports) :=
   ⟨fun {ns} d => PersistentVolumeClaim.ids ns d.spec.exclusiveClaims⟩
 

@@ -20,6 +20,7 @@ structure StatefulSet (L : Type) [Keys L] (ports : List String) (ns : Namespace)
 instance [Keys L] : Kind (StatefulSet L ports) := ⟨⟨"apps", "v1", "StatefulSet"⟩⟩
 instance [Keys L] : Readiness (StatefulSet L ports) := ⟨some .rollout⟩
 instance [Keys L] : Workload (StatefulSet L ports) ports := ⟨(·.podSelector)⟩
+instance [Keys L] : PodSecurityChecks (StatefulSet L ports) := ⟨fun w => w.spec.podSecurityViolations⟩
 instance [Keys L] : ExclusiveClaims (StatefulSet L ports) :=
   ⟨fun {ns} s => PersistentVolumeClaim.ids ns s.spec.exclusiveClaims⟩
 
