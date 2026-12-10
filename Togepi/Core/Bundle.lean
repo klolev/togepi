@@ -4,6 +4,7 @@ public import Togepi.Core.Object
 public import Togepi.Core.Yaml
 public import Togepi.Admission
 public import Togepi.Core.PodSecurity
+public import Togepi.Core.Cel
 
 @[expose] public section
 
@@ -120,12 +121,12 @@ structure AnyObject where
 def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|> o.id.readiness?
 
 
-instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] :
-    CoeOut (Object (N := N) α ns l a) AnyObject :=
+instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α]
+    [Validations α] : CoeOut (Object (N := N) α ns l a) AnyObject :=
   ⟨fun o =>
     { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body
       recreateOnChange := o.metadata.recreateOnChange, readiness := Readiness.readiness α
-      podSecurity := PodSecurityChecks.violations o.body }⟩
+      podSecurity := PodSecurityChecks.violations o.body, problems := (Validations.violations o.body).map (s!"{o.id}: {·}") }⟩
 
 def AnyObject.key (o : AnyObject) : Option Kubeconfig × ObjectId := (o.cluster, o.id)
 

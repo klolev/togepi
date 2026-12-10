@@ -104,3 +104,34 @@ open Lean Elab Command in
   unless tokens.isEmpty do throwError "tokens codegen would emit unescaped: {tokens}"
 
 #guard Togepi.Codegen.identifier "public" == "«public»"
+
+namespace Tests.Codegen
+
+def gear (ns : Namespace) : Object Generated.V1.Widget ns :=
+  { metadata.name := "gear", body.spec := { size := .Small, type := "spur", labels := { "color" := "red" } } }
+
+def gears : Manifest := .of (namespaced "prod" gear)
+
+def broken (ns : Namespace) : Object Generated.V1.Widget ns :=
+  { metadata.name := "broken"
+    body.spec := {
+      size := .Small
+      replicas := some 5
+      type := "worm"
+      labels := { "reserved/owner" := "me" }
+      parts := { "tooth" := { count := 0 } } } }
+
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: invalid bundle:
+Widget prod/broken: spec: replicas and enabled must be set together
+Widget prod/broken: spec: small widgets run at most 3 replicas
+Widget prod/broken: spec: failed rule: !has(self.type) || self.type in ['spur', 'helical']
+Widget prod/broken: spec.labels: label keys under reserved/ belong to the operator
+Widget prod/broken: spec.parts.count: count must be positive
+-/
+#guard_msgs in
+example : Manifest := .of (namespaced "prod" broken)
+
+end Tests.Codegen

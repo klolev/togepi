@@ -90,11 +90,17 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
     let text := "\n---\n".intercalate texts
     let objects ← IO.ofExcept (Yaml.parse text)
     let objects := if chart then placeInRelease objects else objects
+    let mut report : Codegen.CelReport := {}
     for crd in objects.filter isCrd do
-      let (kind, source) ← IO.ofExcept ((Codegen.crdModule moduleName crd).mapError (s!"{name}: {·}"))
+      let (kind, source, crdReport) ← IO.ofExcept ((Codegen.crdModule moduleName crd).mapError (s!"{name}: {·}"))
+      report := { checked := report.checked + crdReport.checked, transitions := report.transitions + crdReport.transitions
+                  skipped := report.skipped ++ crdReport.skipped }
       IO.FS.createDirAll directory
       IO.FS.writeFile (directory / s!"{kind}.lean") source
       modules := modules.push s!"{moduleName}.{kind}"
+    if report.checked + report.transitions + report.skipped.length > 0 then
+      IO.println s!"{name}: {report.checked} CEL rules checked at compile time, {report.transitions} need the live object, {report.skipped.length} not checked"
+      for skipped in report.skipped do IO.println s!"  {skipped}"
     if chart then
       let source ← IO.ofExcept ((Codegen.releaseModule moduleName objects lookup locked.version).mapError (s!"{name}: {·}"))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source

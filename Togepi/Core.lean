@@ -14,3 +14,4 @@ public import Togepi.Core.Yaml
 public import Togepi.Core.Ado
 public import Togepi.Core.Image
 public import Togepi.Core.PodSecurity
+public import Togepi.Core.Cel

@@ -4,6 +4,7 @@ public import Lean.Data.Json
 public import Togepi.Core.Kind
 public import Togepi.Core.Variables
 public import Togepi.Core.Image
+public import Togepi.Cel
 
 @[expose] public section
 
@@ -84,16 +85,190 @@ def properties (schema : Json) : List (String × Json) :=
 
 def required (schema : Json) : List String := ((schema.getObjValAs? (List String) "required").toOption).getD []
 
+def keyedField (schema : Json) (nested : Bool) : Option String :=
+  let items := (obj? schema "items").getD .null
+  match ((schema.getObjValAs? (List String) "x-kubernetes-list-map-keys").toOption).getD [] with
+  | [key] => if !nested && str? schema "x-kubernetes-list-type" == some "map"
+      && (((properties items).lookup key).bind (str? · "type")) == some "string" then some key else none
+  | _ => none
+
+def emptyByDefault (schema : Json) : Bool :=
+  !bool? schema "x-kubernetes-int-or-string" && (str? schema "type" == some "array" ||
+    (str? schema "type" == some "object" && (properties schema).isEmpty && obj? schema "additionalProperties" matches some (.obj _)))
+
+inductive CelType where
+  | bool | int | string
+  | list (element : CelType)
+  | map (value : CelType)
+  | object (schema : Json)
+  deriving Inhabited
+
+def CelType.name : CelType → String
+  | .bool => "bool" | .int => "int" | .string => "string" | .object _ => "object"
+  | .list element => s!"list({element.name})" | .map value => s!"map({value.name})"
+
+def CelType.scalar : CelType → Bool
+  | .bool | .int | .string => true
+  | _ => false
+
+partial def celType (schema : Json) (nested := false) : Option (CelType × Option String) :=
+  if bool? schema "x-kubernetes-int-or-string" then none else
+  match str? schema "type" with
+  | some "string" => some (.string, match (schema.getObjValAs? (List String) "enum").toOption with
+      | some (_ :: _) => some "toString"
+      | _ => none)
+  | some "integer" => some (.int, none)
+  | some "boolean" => some (.bool, none)
+  | some "array" => do
+    if (keyedField schema nested).isSome then none
+    let (element, convert) ← celType ((obj? schema "items").getD .null) true
+    return (.list element, convert.map fun f => s!"(·.map {f})")
+  | some "object" =>
+    if !(properties schema).isEmpty then some (.object schema, none) else do
+    let some values@(.obj _) := obj? schema "additionalProperties" | none
+    let (value, convert) ← celType values true
+    return (.map value, convert.map fun f => s!"(·.filterMap fun value => some ({f} value))")
+  | _ => none
+
+structure FieldAccess where
+  present : String → String
+  value : String → String
+
+def fieldAccess (field : String) (schema : Json) (isRequired : Bool) (convert : Option String) : FieldAccess :=
+  let name := identifier field
+  let converted (term : String) := match convert with
+    | some f => s!"({term}.map {f})"
+    | none => term
+  if str? schema "type" == some "array" then
+    let entries := if (keyedField schema false).isSome then ".entries" else ""
+    { present := fun v => s!"!{v}.{name}{entries}.isEmpty", value := fun v => converted s!"(Cel.present {v}.{name})" }
+  else if isRequired || emptyByDefault schema then
+    { present := fun _ => "true", value := fun v => converted s!"(some {v}.{name})" }
+  else { present := fun v => s!"{v}.{name}.isSome", value := fun v => converted s!"{v}.{name}" }
+
+abbrev Variables := List (String × String × CelType)
+
+partial def translate (variables : Variables) : Cel.Expr → Except String (String × CelType)
+  | .int value => pure (s!"(some ({value} : Int))", .int)
+  | .string value => pure (s!"(some {literal value})", .string)
+  | .bool value => pure (s!"(some {value})", .bool)
+  | .ident "oldSelf" => throw "it compares against the live object"
+  | .ident name => match variables.lookup name with
+    | some bound => pure bound
+    | none => throw s!"unknown variable {name}"
+  | .list elements => do
+    let translated ← elements.mapM (translate variables)
+    let some (_, type) := translated.head? | throw "empty list literals aren't supported"
+    unless translated.all (·.2.name == type.name) do throw "mixed list literal"
+    pure (s!"([{", ".intercalate (translated.map (·.1))}].mapM id)", .list type)
+  | .select target field => do
+    let (term, type) ← translate variables target
+    match type with
+    | .object schema =>
+      let some fieldSchema := (properties schema).lookup field | throw s!"unknown field {field}"
+      let some (fieldType, convert) := celType fieldSchema | throw s!"{field} has a type togepi can't check"
+      let access := fieldAccess field fieldSchema ((required schema).contains field) convert
+      pure (s!"({term}.bind fun parent => {access.value "parent"})", fieldType)
+    | .map value => pure (s!"({term}.bind fun parent => parent.entries.lookup {literal field})", value)
+    | _ => throw s!"can't select {field} from a {type.name}"
+  | .call none "has" [.select target field] => do
+    let (term, type) ← translate variables target
+    match type with
+    | .object schema =>
+      let some fieldSchema := (properties schema).lookup field | throw s!"unknown field {field}"
+      let access := fieldAccess field fieldSchema ((required schema).contains field) none
+      let present := access.present "parent"
+      pure (if present == "true" then s!"({term}.map fun _ => true)" else s!"({term}.map fun parent => {present})", .bool)
+    | .map _ => pure (s!"({term}.map fun parent => parent.keys.contains {literal field})", .bool)
+    | _ => throw s!"can't test {field} on a {type.name}"
+  | .call none "size" [argument] | .call (some argument) "size" [] => do
+    let (term, type) ← translate variables argument
+    match type with
+    | .string | .list _ => pure (s!"({term}.map fun value => (value.length : Int))", .int)
+    | .map _ => pure (s!"({term}.map fun value => (value.entries.length : Int))", .int)
+    | _ => throw s!"can't take the size of a {type.name}"
+  | .call (some target) "lowerAscii" [] => do
+    let (term, .string) ← translate variables target | throw "lowerAscii needs a string"
+    pure (s!"({term}.map Cel.lowerAscii)", .string)
+  | .call (some target) function [argument] => do
+    unless ["startsWith", "endsWith", "contains"].contains function do throw s!"{function}() isn't supported yet"
+    let (term, .string) ← translate variables target | throw s!"{function} needs a string"
+    let (part, .string) ← translate variables argument | throw s!"{function} needs a string"
+    pure (s!"(Cel.map2 Cel.{function} {term} {part})", .bool)
+  | .call (some target) function [.ident name, body] => do
+    unless function == "all" || function == "exists" do throw s!"{function}() isn't supported yet"
+    let (term, type) ← translate variables target
+    let element := s!"element{variables.length}"
+    let (values, elementType) ← match type with
+      | .list elementType => pure ("collection", elementType)
+      | .map _ => pure ("collection.keys", .string)
+      | _ => throw s!"can't iterate over a {type.name}"
+    let (test, .bool) ← translate ((name, s!"(some {element})", elementType) :: variables) body
+      | throw s!"{function} needs a boolean test"
+    let combine := if function == "all" then "all" else "any"
+    pure (s!"({term}.bind fun collection => Cel.{combine} {values} fun {element} => {test})", .bool)
+  | .call _ function _ => throw s!"{function}() isn't supported yet"
+  | .index target key => do
+    let (term, type) ← translate variables target
+    let (keyTerm, keyType) ← translate variables key
+    match type, keyType with
+    | .list element, .int =>
+      pure (s!"((Cel.map2 (fun values index => if index < 0 then none else values[index.toNat]?) {term} {keyTerm}).bind id)", element)
+    | .map value, .string => pure (s!"((Cel.map2 (fun values key => values.entries.lookup key) {term} {keyTerm}).bind id)", value)
+    | _, _ => throw s!"can't index a {type.name} with a {keyType.name}"
+  | .unary "!" operand => do
+    let (term, .bool) ← translate variables operand | throw "! needs a boolean"
+    pure (s!"({term}.map (!·))", .bool)
+  | .unary _ operand => do
+    let (term, .int) ← translate variables operand | throw "- needs an integer"
+    pure (s!"({term}.map fun value => -value)", .int)
+  | .binary operator left right => do
+    let (first, firstType) ← translate variables left
+    let (second, secondType) ← translate variables right
+    let same := firstType.name == secondType.name
+    let lift (function : String) (type : CelType) := pure (s!"(Cel.map2 {function} {first} {second})", type)
+    match operator, firstType, secondType with
+    | "&&", .bool, .bool => pure (s!"(Cel.and {first} {second})", .bool)
+    | "||", .bool, .bool => pure (s!"(Cel.or {first} {second})", .bool)
+    | "in", _, .list element =>
+      if firstType.scalar && element.name == firstType.name then lift "(fun element elements => elements.contains element)" .bool
+      else throw "unsupported in"
+    | "in", .string, .map _ => lift "(fun key elements => elements.keys.contains key)" .bool
+    | "==", _, _ | "!=", _, _ =>
+      if firstType.scalar && same then lift s!"(· {operator} ·)" .bool else throw s!"can't compare a {firstType.name} with {operator}"
+    | "<", _, _ | "<=", _, _ | ">", _, _ | ">=", _, _ =>
+      if same && (firstType.name == "int" || firstType.name == "string") then lift s!"(fun first second => decide (first {operator} second))" .bool
+      else throw s!"can't order a {firstType.name}"
+    | "+", .int, .int | "-", .int, .int | "*", .int, .int => lift s!"(· {operator} ·)" .int
+    | "/", .int, .int => pure (s!"(Cel.divide {first} {second})", .int)
+    | "%", .int, .int => pure (s!"(Cel.remainder {first} {second})", .int)
+    | "+", .string, .string => lift "(· ++ ·)" .string
+    | "+", .list _, .list _ => if same then lift "(· ++ ·)" firstType else throw "mixed list concatenation"
+    | _, _, _ => throw s!"{operator} on a {firstType.name} isn't supported"
+  | .conditional test yes no => do
+    let (testTerm, .bool) ← translate variables test | throw "the condition isn't a boolean"
+    let (yesTerm, type) ← translate variables yes
+    let (noTerm, noType) ← translate variables no
+    unless type.name == noType.name do throw "the branches have different types"
+    pure (s!"({testTerm}.bind fun test => if test then {yesTerm} else {noTerm})", type)
+
 structure FieldType where
   type : String
   render : String → String := (s!"toJson {·}")
   custom : Bool := false
   empty : Option String := none
+  violations : Option (String → String) := none
   deriving Inhabited
+
+structure CelReport where
+  checked : Nat := 0
+  transitions : Nat := 0
+  skipped : List String := []
 
 structure State where
   declarations : Array String := #[]
   names : List String := []
+  report : CelReport := {}
 
 abbrev GenM := StateM State
 
@@ -105,18 +280,62 @@ def freshName (base : String) : GenM String := do
   modify fun s => { s with names := name :: s.names }
   return name
 
+def skip (path : String) (rule : String) (reason : String) : GenM Unit :=
+  modify fun s => { s with report.skipped := s.report.skipped ++ [s!"{path}: {rule} ({reason})"] }
+
+def rules (schema : Json) : List Json :=
+  match obj? schema "x-kubernetes-validations" with
+  | some (.arr rules) => rules.toList
+  | _ => []
+
+def skipAll (path : String) (schema : Json) (reason : String) : GenM Unit := do
+  for rule in rules schema do skip path ((str? rule "rule").getD "") reason
+
+def ruleChecks (path field : String) (schema : Json) (isRequired : Bool) : GenM (List String) :=
+  (rules schema).filterMapM fun rule => do
+    let text := (str? rule "rule").getD ""
+    if (text.splitOn "oldSelf").length > 1 then
+      modify fun s => { s with report.transitions := s.report.transitions + 1 }
+      return none
+    let message := (str? rule "message").getD s!"failed rule: {text}"
+    let check : Except String String := do
+      let some (type, convert) := celType schema | throw "the field has a type togepi can't check"
+      let access := fieldAccess field schema isRequired convert
+      let (term, .bool) ← translate [("self", access.value "value", type)] (← Cel.parse text) | throw "the rule isn't a boolean"
+      let check := s!"Cel.check {term} {literal s!"{path}: {message}"}"
+      let present := access.present "value"
+      pure (if present == "true" then s!"({check})" else s!"(if {present} then {check} else [])")
+    match check with
+    | .ok check =>
+      modify fun s => { s with report.checked := s.report.checked + 1 }
+      return some check
+    | .error reason => skip path text reason; return none
+
+def violationTerms (path : String) (fields : List (String × Json × FieldType)) (requiredFields : List String) :
+    GenM (List String) := do
+  let mut terms := []
+  for (field, fieldSchema, type) in fields do
+    let fieldPath := if path.isEmpty then field else s!"{path}.{field}"
+    terms := terms ++ (← ruleChecks fieldPath field fieldSchema (requiredFields.contains field))
+    if let some violations := type.violations then
+      let term := s!"value.{identifier field}"
+      terms := terms ++ [if requiredFields.contains field || type.empty.isSome then violations term
+        else s!"({term}.map fun element => {violations "element"}).getD []"]
+  return terms
+
 def emit (declaration : String) : GenM Unit := modify fun s => { s with declarations := s.declarations.push declaration }
 
 def enumType (name : String) (schema : Json) (values : List String) : GenM FieldType := do
   let name ← freshName name
   let constructors := values.map fun v => s!"  | {identifier v}\n"
   let cases := values.map fun v => s!"    | .{identifier v} => Json.str {literal v}\n"
-  emit s!"{docComment "" (str? schema "description")}inductive {name} where\n{String.join constructors}\ninstance : ToJson {name} where\n  toJson\n{String.join cases}"
+  let names := values.map fun v => s!"    | .{identifier v} => {literal v}\n"
+  emit s!"{docComment "" (str? schema "description")}inductive {name} where\n{String.join constructors}\ninstance : ToJson {name} where\n  toJson\n{String.join cases}\ninstance : ToString {name} where\n  toString\n{String.join names}"
   return { type := name }
 
 mutual
 
-partial def fieldType (owner : String) (field : String) (schema : Json) (nested := false) : GenM FieldType := do
+partial def fieldType (owner : String) (field : String) (schema : Json) (path : String) (nested := false) : GenM FieldType := do
   if bool? schema "x-kubernetes-int-or-string" then return { type := "IntOrString" }
   match str? schema "type" with
   | some "string" =>
@@ -128,35 +347,40 @@ partial def fieldType (owner : String) (field : String) (schema : Json) (nested 
   | some "boolean" => return { type := "Bool" }
   | some "array" =>
     let items := (obj? schema "items").getD .null
-    let keys := ((schema.getObjValAs? (List String) "x-kubernetes-list-map-keys").toOption).getD []
-    let keyed := match keys with
-      | [key] => if !nested && str? schema "x-kubernetes-list-type" == some "map"
-          && (((properties items).lookup key).bind (str? · "type")) == some "string" then some key else none
-      | _ => none
-    match keyed with
+    skipAll path items "rules on list items aren't checked yet"
+    match keyedField schema nested with
     | some key =>
-      let element ← structType (owner ++ pascal field) items [key]
-      return { type := s!"KeyMap {parenthesized element}", render := (s!"{·}.toNamedList {literal key}"), custom := true, empty := some "{}" }
+      let (element, checked) ← structType (owner ++ pascal field) items [key] path
+      return { type := s!"KeyMap {parenthesized element}", render := (s!"{·}.toNamedList {literal key}"), custom := true
+               empty := some "{}"
+               violations := if checked then some (s!"({·}.entries.flatMap fun (_, element) => {element}.violations element)") else none }
     | none =>
-      let element ← fieldType owner field items (nested := true)
-      return { type := s!"List {parenthesized element.type}", empty := some "[]" }
+      let element ← fieldType owner field items path (nested := true)
+      return { type := s!"List {parenthesized element.type}", empty := some "[]"
+               violations := element.violations.map fun f v => s!"({v}.flatMap fun element => {f "element"})" }
   | some "object" =>
     if !(properties schema).isEmpty then
-      return { type := ← structType (owner ++ pascal field) schema [] }
+      let (name, checked) ← structType (owner ++ pascal field) schema [] path
+      return { type := name, violations := if checked then some (s!"({name}.violations {·})") else none }
     match obj? schema "additionalProperties" with
     | some values@(.obj _) =>
-      let value ← fieldType owner field values (nested := true)
-      return { type := s!"KeyMap {parenthesized value.type}", render := (s!"{·}.toJsonWith toJson"), custom := true, empty := some "{}" }
+      skipAll path values "rules on map values aren't checked yet"
+      let value ← fieldType owner field values path (nested := true)
+      return { type := s!"KeyMap {parenthesized value.type}", render := (s!"{·}.toJsonWith toJson"), custom := true, empty := some "{}"
+               violations := value.violations.map fun f v => s!"({v}.entries.flatMap fun (_, element) => {f "element"})" }
     | _ => return { type := "Json" }
   | _ => return { type := "Json" }
 
-partial def structType (name : String) (schema : Json) (excluded : List String) : GenM String := do
+partial def structType (name : String) (schema : Json) (excluded : List String) (path : String) : GenM (String × Bool) := do
   let name ← freshName name
   let fields ← (properties schema).filter (fun (f, _) => !excluded.contains f) |>.mapM fun (field, fieldSchema) => do
-    let t ← fieldType name field fieldSchema
+    let t ← fieldType name field fieldSchema s!"{path}.{field}"
     return (field, fieldSchema, t)
   emit (structSource name "" (str? schema "description") fields (required schema))
-  return name
+  let checks ← violationTerms path fields (required schema)
+  if checks.isEmpty then return (name, false)
+  emit s!"def {name}.violations (value : {name}) : List String :=\n  {" ++\n    ".intercalate checks}\n"
+  return (name, true)
 
 partial def structSource (name parameter : String) (description : Option String) (fields : List (String × Json × FieldType))
     (requiredFields : List String) : String :=
@@ -176,23 +400,27 @@ partial def structSource (name parameter : String) (description : Option String)
 
 end
 
-def crdVersion (kind group scope : String) (version : Json) : Except String (String × String) := do
+def crdVersion (kind group scope : String) (version : Json) : Except String (String × String × CelReport) := do
   let some name := str? version "name" | throw "CRD version without a name"
   let schema := ((obj? version "schema").bind (obj? · "openAPIV3Schema")).getD .null
   let namespaced := scope == "Namespaced"
   let top := (properties schema).filter fun (f, _) => !["apiVersion", "kind", "metadata", "status"].contains f
   let generate : GenM Unit := do
-    let fields ← top.mapM fun (field, fieldSchema) => do return (field, fieldSchema, ← fieldType kind field fieldSchema)
+    let fields ← top.mapM fun (field, fieldSchema) => do return (field, fieldSchema, ← fieldType kind field fieldSchema field)
     let parameter := if namespaced then "(scope : Namespace)" else "(scope : Unit)"
     emit (structSource kind parameter (str? schema "description") fields (required schema))
+    skipAll kind schema "rules on the whole object aren't checked yet"
+    let checks ← violationTerms "" fields (required schema)
+    unless checks.isEmpty do
+      emit s!"instance : Validations {kind} := ⟨fun value =>\n  {" ++\n    ".intercalate checks}⟩\n"
     emit s!"instance : Kind {kind} := ⟨⟨{literal group}, {literal name}, {literal kind}⟩⟩\n"
     let status := ((properties schema).lookup "status").getD .null
     if ((properties status).lookup "conditions").isSome then
       emit s!"instance (priority := low) : Readiness {kind} := ⟨some (.condition \"Ready\")⟩\n"
   let ((), state) := (generate.run { names := [kind] })
-  return (pascal name, "\n".intercalate state.declarations.toList)
+  return (pascal name, "\n".intercalate state.declarations.toList, state.report)
 
-def crdModule (moduleName : String) (crd : Json) : Except String (String × String) := do
+def crdModule (moduleName : String) (crd : Json) : Except String (String × String × CelReport) := do
   let some spec := obj? crd "spec" | throw "CRD without spec"
   let some kind := (obj? spec "names").bind (str? · "kind") | throw "CRD without spec.names.kind"
   let some group := str? spec "group" | throw s!"{kind}: CRD without spec.group"
@@ -200,11 +428,15 @@ def crdModule (moduleName : String) (crd : Json) : Except String (String × Stri
   let some (.arr versions) := obj? spec "versions" | throw s!"{kind}: CRD without versions"
   let served := versions.toList.filter fun v => ((v.getObjValAs? Bool "served").toOption).getD true
   let sections ← served.mapM fun version => do
-    let (namespaceName, body) ← crdVersion kind group scope version
+    let (namespaceName, body, report) ← crdVersion kind group scope version
     let fullNamespace := s!"{moduleName}.{namespaceName}"
-    return s!"namespace {fullNamespace}\n\n{body}\nend {fullNamespace}\n"
+    return (s!"namespace {fullNamespace}\n\n{body}\nend {fullNamespace}\n",
+      { report with skipped := report.skipped.map (s!"{kind} {namespaceName} {·}") })
   let header := "import Togepi\nopen Lean (Json ToJson toJson JsonNumber)\nopen Togepi\n\n"
-  return (kind, header ++ "\n".intercalate sections)
+  let report := sections.foldl (fun (total : CelReport) (_, report) =>
+    { checked := total.checked + report.checked, transitions := total.transitions + report.transitions
+      skipped := total.skipped ++ report.skipped }) {}
+  return (kind, header ++ "\n".intercalate (sections.map (·.1)), report)
 
 def gvk (object : Json) : Option GVK := do
   let apiVersion ← str? object "apiVersion"

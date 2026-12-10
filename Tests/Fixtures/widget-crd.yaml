@@ -24,6 +24,15 @@ spec:
             spec:
               type: object
               required: [size]
+              x-kubernetes-validations:
+                - rule: has(self.replicas) == has(self.enabled)
+                  message: replicas and enabled must be set together
+                - rule: self.size != 'Small' || !has(self.replicas) || self.replicas <= 3
+                  message: small widgets run at most 3 replicas
+                - rule: "!has(self.type) || self.type in ['spur', 'helical']"
+                - rule: self.type == oldSelf.type
+                  message: type is immutable
+                - rule: "!has(self.type) || self.type.matches('^s')"
               properties:
                 size:
                   description: How big the widget is.
@@ -38,6 +47,9 @@ spec:
                 labels:
                   type: object
                   additionalProperties: {type: string}
+                  x-kubernetes-validations:
+                    - rule: self.all(k, !k.startsWith('reserved/'))
+                      message: label keys under reserved/ belong to the operator
                 settings:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
@@ -50,7 +62,11 @@ spec:
                     required: [name, count]
                     properties:
                       name: {type: string}
-                      count: {type: integer}
+                      count:
+                        type: integer
+                        x-kubernetes-validations:
+                          - rule: self >= 1
+                            message: count must be positive
                 matrix:
                   type: array
                   items:

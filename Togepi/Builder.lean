@@ -43,7 +43,7 @@ def Builder.waitFor (objects : List ObjectId) : Builder Unit :=
 
 instance : Coe Bundle (Builder Unit) := ⟨(Builder.emit ·.objects)⟩
 
-instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] :
+instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] [Validations α] :
     CoeOut (Object (N := N) α ns l a) (Builder Unit) := ⟨(Builder.emit [·])⟩
 
 def Builder.emitIn (ns : Namespace) (objects : List AnyObject) : Builder Unit :=
@@ -55,7 +55,7 @@ instance : Applicative Namespaced where
   pure value := fun _ => pure value
   seq f value := fun ns => f ns <*> value () ns
 
-instance [Kind α] [∀ ns, ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] :
+instance [Kind α] [∀ ns, ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] [Validations α] :
     CoeOut ((ns : Namespace) → Object α ns l a) (Namespaced Unit) := ⟨fun f ns => Builder.emitIn ns [f ns]⟩
 
 instance : Coe (Namespace → Bundle) (Namespaced Unit) := ⟨fun f ns => Builder.emitIn ns (f ns).objects⟩
@@ -78,7 +78,7 @@ instance : Coe (Builder Unit) (Fleet Unit) := ⟨Fleet.mk⟩
 
 instance : Coe Bundle (Fleet Unit) := ⟨(⟨Builder.emit ·.objects⟩)⟩
 
-instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] :
+instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] [Validations α] :
     CoeOut (Object (N := N) α ns l a) (Fleet Unit) := ⟨(⟨Builder.emit [·]⟩)⟩
 
 class Handle (c : Type) where
