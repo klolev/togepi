@@ -1,0 +1,16 @@
+name = "TogepiProofs"
+version = "0.1.0"
+defaultTargets = ["TogepiProofs"]
+
+[[require]]
+name = "Togepi"
+path = ".."
+
+[[require]]
+name = "RegexCorrectness"
+git = "https://github.com/pandaman64/lean-regex"
+rev = "b268c97d00d171eef2989c27af9687f93af24f80"
+subDir = "correctness"
+
+[[lean_lib]]
+name = "TogepiProofs"

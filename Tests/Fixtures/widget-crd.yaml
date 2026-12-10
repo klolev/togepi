@@ -32,7 +32,9 @@ spec:
                 - rule: "!has(self.type) || self.type in ['spur', 'helical']"
                 - rule: self.type == oldSelf.type
                   message: type is immutable
-                - rule: "!has(self.type) || self.type.matches('^s')"
+                - rule: "!has(self.type) || self.type.matches('^s[a-z]+$')"
+                  message: types start with s
+                - rule: "!has(self.type) || self.type.matches('(?<name>x)')"
               properties:
                 size:
                   description: How big the widget is.
@@ -50,6 +52,8 @@ spec:
                   x-kubernetes-validations:
                     - rule: self.all(k, !k.startsWith('reserved/'))
                       message: label keys under reserved/ belong to the operator
+                    - rule: "self.all(k, !k.matches('^([^/]*[.])?example[.]com/'))"
+                      message: label keys under example.com/ belong to the operator
                 settings:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true

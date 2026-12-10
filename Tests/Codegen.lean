@@ -2,6 +2,7 @@ import Togepi.Generate
 import Tests.Regenerate
 import Tests.Generated.Widget
 import Tests.Generated.Widgets
+import Regex
 open Lean Togepi
 
 namespace Tests.Codegen
@@ -118,7 +119,7 @@ def broken (ns : Namespace) : Object Generated.V1.Widget ns :=
       size := .Small
       replicas := some 5
       type := "worm"
-      labels := { "reserved/owner" := "me" }
+      labels := { "reserved/owner" := "me", "app.example.com/tier" := "gold" }
       parts := { "tooth" := { count := 0 } } } }
 
 /--
@@ -128,10 +129,35 @@ error: invalid bundle:
 Widget prod/broken: spec: replicas and enabled must be set together
 Widget prod/broken: spec: small widgets run at most 3 replicas
 Widget prod/broken: spec: failed rule: !has(self.type) || self.type in ['spur', 'helical']
+Widget prod/broken: spec: types start with s
 Widget prod/broken: spec.labels: label keys under reserved/ belong to the operator
+Widget prod/broken: spec.labels: label keys under example.com/ belong to the operator
 Widget prod/broken: spec.parts.count: count must be positive
 -/
 #guard_msgs in
 example : Manifest := .of (namespaced "prod" broken)
+
+end Tests.Codegen
+
+namespace Tests.Codegen
+
+def patterns : List String :=
+  [ "^[A-Z]+(_[A-Z]+)+$", "^([^/]*[.])?rook[.]io/", "^(.+\\.)?(rbd|cephfs|nfs|nvmeof)?\\.csi\\.ceph\\.com$", "a|b+c"
+  , "\\bword\\b", "^$", "x*", "[^a-c]{2,3}$", "\\d+\\s?\\w*", "(?i)hello", "colou?r", "^a.c" ]
+
+def haystacks : List String :=
+  [ "", "MON_DOWN", "mon_down", "A_", "app.rook.io/name", "rook.io/x", "x.rook.ioo/", "rbd.csi.ceph.com"
+  , "a.cephfs.csi.ceph.com", "csi.ceph.com", "abbbc", "bc", "a word here", "swordfish", "xyz", "dd", "12 ab"
+  , "HeLLo there", "color", "colour", "abc", "a\nc", "héllo wörld" ]
+
+/-- info: the derivative matcher agrees with lean-regex on 276 cases -/
+#guard_msgs in
+#eval do
+  let cases := patterns.flatMap fun pattern => haystacks.map (pattern, ·)
+  for (pattern, haystack) in cases do
+    let expected := (Regex.parse! pattern).test haystack
+    unless Togepi.Cel.matchesRegex (Regex.Syntax.Parser.parse! pattern) haystack == expected do
+      IO.println s!"{pattern} on {repr haystack}: lean-regex says {expected}"
+  IO.println s!"the derivative matcher agrees with lean-regex on {cases.length} cases"
 
 end Tests.Codegen

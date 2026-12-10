@@ -1,6 +1,7 @@
 module
 
 public import Togepi.Core.KeyMap
+public import Togepi.Core.Regex
 
 @[expose] public section
 

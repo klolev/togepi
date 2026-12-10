@@ -3,6 +3,12 @@ version = "0.1.0"
 defaultTargets = ["togepi"]
 testDriver = "Tests"
 
+[[require]]
+name = "Regex"
+git = "https://github.com/pandaman64/lean-regex"
+rev = "b268c97d00d171eef2989c27af9687f93af24f80"
+subDir = "regex"
+
 [[lean_lib]]
 name = "Togepi"
 

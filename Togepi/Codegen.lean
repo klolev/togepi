@@ -5,6 +5,7 @@ public import Togepi.Core.Kind
 public import Togepi.Core.Variables
 public import Togepi.Core.Image
 public import Togepi.Cel
+public import Regex.Syntax.Parser
 
 @[expose] public section
 
@@ -190,6 +191,11 @@ partial def translate (variables : Variables) : Cel.Expr → Except String (Stri
   | .call (some target) "lowerAscii" [] => do
     let (term, .string) ← translate variables target | throw "lowerAscii needs a string"
     pure (s!"({term}.map Cel.lowerAscii)", .string)
+  | .call none "matches" [target, pattern] | .call (some target) "matches" [pattern] => do
+    let (term, .string) ← translate variables target | throw "matches needs a string"
+    let .string pattern := pattern | throw "matches needs a literal pattern"
+    let .ok expression := Regex.Syntax.Parser.parse pattern | throw s!"togepi's regex parser can't read {pattern}"
+    pure (s!"({term}.map (Cel.matchesRegex ({(toString (repr expression)).replace "\n" " "})))", .bool)
   | .call (some target) function [argument] => do
     unless ["startsWith", "endsWith", "contains"].contains function do throw s!"{function}() isn't supported yet"
     let (term, .string) ← translate variables target | throw s!"{function} needs a string"

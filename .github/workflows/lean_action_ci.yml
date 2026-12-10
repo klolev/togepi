@@ -15,3 +15,6 @@ jobs:
       - name: Build the project template
         run: lake build
         working-directory: Scaffolding
+      - name: Check the proofs
+        run: lake exe cache get && lake build
+        working-directory: Proofs
