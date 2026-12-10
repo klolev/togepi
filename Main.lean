@@ -41,22 +41,32 @@ def initProject (project : String) : IO UInt32 := do
   IO.println s!"created {project}\n  cd {project} && lake build && lake exe togepi export {library}.prod"
   return 0
 
-def projectModules : IO (Array Name) := do
+def projectModules : IO (Array (Name × System.FilePath)) := do
   let root : System.FilePath := ".lake" / "build" / "lib" / "lean"
   unless ← root.pathExists do return #[]
-  let files ← root.walkDir
-  return files.filterMap fun file =>
-    if file.extension != some "olean" then none else
-    let relative := (file.withExtension "").toString.drop (root.toString.length + 1)
-    some <| (relative.toString.splitOn "/").foldl Name.str .anonymous
+  (← root.walkDir).filterMapM fun file => do
+    if file.extension != some "olean" then return none
+    let relative := (file.withExtension "").toString.drop (root.toString.length + 1) |>.toString
+    unless ← (System.FilePath.mk relative).addExtension "lean" |>.pathExists do return none
+    return some ((relative.splitOn "/").foldl Name.str .anonymous, file)
+
+unsafe def definingModule (decl : Name) (modules : Array (Name × System.FilePath)) : IO (Option Name) := do
+  for (module, olean) in modules do
+    let (data, region) ← readModuleData olean
+    let found := data.constNames.contains decl
+    region.free
+    if found then return some module
+  return none
 
 unsafe def load (α : Type) (typeName : Name) (decl : Name) : IO α := do
   initSearchPath (← findSysroot)
   let modules ← projectModules
   if modules.isEmpty then throw <| .userError "no built modules in this project; run `lake build` first"
+  let some module ← definingModule decl modules
+    | throw <| .userError s!"{decl} not found in this project's built modules; run `lake build` first"
   enableInitializersExecution
-  let env ← importModules (modules.map ({ module := · })) {} (loadExts := true)
-  let some info := env.find? decl | throw <| .userError s!"{decl} not found in this project's built modules"
+  let env ← importModules #[{ module }] {} (loadExts := true)
+  let some info := env.find? decl | throw <| .userError s!"{decl} not found in {module}"
   unless info.type == .const typeName [] do
     throw <| .userError s!"{decl} is a {info.type}, not a {typeName.getString!}"
   IO.ofExcept <| env.evalConst α {} decl
