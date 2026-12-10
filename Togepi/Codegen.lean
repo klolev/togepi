@@ -98,18 +98,19 @@ def emptyByDefault (schema : Json) : Bool :=
     (str? schema "type" == some "object" && (properties schema).isEmpty && obj? schema "additionalProperties" matches some (.obj _)))
 
 inductive CelType where
-  | bool | int | string
+  | bool | int | string | duration | bytes
   | list (element : CelType)
   | map (value : CelType)
   | object (schema : Json)
   deriving Inhabited
 
 def CelType.name : CelType → String
-  | .bool => "bool" | .int => "int" | .string => "string" | .object _ => "object"
+  | .bool => "bool" | .int => "int" | .string => "string" | .duration => "duration" | .bytes => "bytes"
+  | .object _ => "object"
   | .list element => s!"list({element.name})" | .map value => s!"map({value.name})"
 
 def CelType.scalar : CelType → Bool
-  | .bool | .int | .string => true
+  | .bool | .int | .string | .duration => true
   | _ => false
 
 partial def celType (schema : Json) (nested := false) : Option (CelType × Option String) :=
@@ -154,6 +155,9 @@ partial def translate (variables : Variables) : Cel.Expr → Except String (Stri
   | .string value => pure (s!"(some {literal value})", .string)
   | .bool value => pure (s!"(some {value})", .bool)
   | .ident "oldSelf" => throw "it compares against the live object"
+  | .select (.select (.ident "self") "metadata") "name" => match variables.lookup "metadata.name" with
+    | some bound => pure bound
+    | none => throw "only rules on the whole object can read metadata.name"
   | .ident name => match variables.lookup name with
     | some bound => pure bound
     | none => throw s!"unknown variable {name}"
@@ -186,11 +190,41 @@ partial def translate (variables : Variables) : Cel.Expr → Except String (Stri
     let (term, type) ← translate variables argument
     match type with
     | .string | .list _ => pure (s!"({term}.map fun value => (value.length : Int))", .int)
+    | .bytes => pure (s!"({term}.map Cel.utf8Size)", .int)
     | .map _ => pure (s!"({term}.map fun value => (value.entries.length : Int))", .int)
     | _ => throw s!"can't take the size of a {type.name}"
+  | .call none "duration" [argument] => do
+    let (term, .string) ← translate variables argument | throw "duration needs a string"
+    pure (s!"({term}.bind Cel.parseDuration)", .duration)
+  | .call none "bytes" [argument] => do
+    let (term, .string) ← translate variables argument | throw "bytes needs a string"
+    pure (term, .bytes)
+  | .call none "isIP" [argument] => do
+    let (term, .string) ← translate variables argument | throw "isIP needs a string"
+    pure (s!"({term}.map Cel.isIP)", .bool)
+  | .call (some (.call (some (.call (some (.ident "format")) validator [])) "validate" [argument])) "hasValue" [] => do
+    unless ["dns1123Label", "dns1123Subdomain", "dns1035Label", "qualifiedName", "labelValue"].contains validator do
+      throw s!"format.{validator}() isn't supported yet"
+    let (term, .string) ← translate variables argument | throw "validate needs a string"
+    pure (s!"({term}.map fun text => !Cel.{validator} text)", .bool)
+  | .call (some target) "sum" [] => do
+    let (term, .list .int) ← translate variables target | throw "sum needs a list of integers"
+    pure (s!"({term}.map List.sum)", .int)
+  | .call (some target) "upperAscii" [] => do
+    let (term, .string) ← translate variables target | throw "upperAscii needs a string"
+    pure (s!"({term}.map Cel.upperAscii)", .string)
   | .call (some target) "lowerAscii" [] => do
     let (term, .string) ← translate variables target | throw "lowerAscii needs a string"
     pure (s!"({term}.map Cel.lowerAscii)", .string)
+  | .call (some target) function [] => do
+    let nanoseconds ← match function with
+      | "getMilliseconds" => pure 1000000
+      | "getSeconds" => pure 1000000000
+      | "getMinutes" => pure 60000000000
+      | "getHours" => pure 3600000000000
+      | _ => throw s!"{function}() isn't supported yet"
+    let (term, .duration) ← translate variables target | throw s!"{function} needs a duration"
+    pure (s!"({term}.map (·.tdiv {nanoseconds}))", .int)
   | .call none "matches" [target, pattern] | .call (some target) "matches" [pattern] => do
     let (term, .string) ← translate variables target | throw "matches needs a string"
     let .string pattern := pattern | throw "matches needs a literal pattern"
@@ -202,17 +236,21 @@ partial def translate (variables : Variables) : Cel.Expr → Except String (Stri
     let (part, .string) ← translate variables argument | throw s!"{function} needs a string"
     pure (s!"(Cel.map2 Cel.{function} {term} {part})", .bool)
   | .call (some target) function [.ident name, body] => do
-    unless function == "all" || function == "exists" do throw s!"{function}() isn't supported yet"
+    unless ["all", "exists", "exists_one", "map", "filter"].contains function do throw s!"{function}() isn't supported yet"
     let (term, type) ← translate variables target
     let element := s!"element{variables.length}"
     let (values, elementType) ← match type with
       | .list elementType => pure ("collection", elementType)
       | .map _ => pure ("collection.keys", .string)
       | _ => throw s!"can't iterate over a {type.name}"
-    let (test, .bool) ← translate ((name, s!"(some {element})", elementType) :: variables) body
-      | throw s!"{function} needs a boolean test"
-    let combine := if function == "all" then "all" else "any"
-    pure (s!"({term}.bind fun collection => Cel.{combine} {values} fun {element} => {test})", .bool)
+    let (bodyTerm, bodyType) ← translate ((name, s!"(some {element})", elementType) :: variables) body
+    if function == "map" then
+      return (s!"({term}.bind fun collection => {values}.mapM fun {element} => {bodyTerm})", .list bodyType)
+    unless bodyType matches .bool do throw s!"{function} needs a boolean test"
+    if function == "filter" then
+      return (s!"({term}.bind fun collection => Cel.filter {values} fun {element} => {bodyTerm})", .list elementType)
+    let combine := match function with | "all" => "all" | "exists" => "any" | _ => "existsOne"
+    pure (s!"({term}.bind fun collection => Cel.{combine} {values} fun {element} => {bodyTerm})", .bool)
   | .call _ function _ => throw s!"{function}() isn't supported yet"
   | .index target key => do
     let (term, type) ← translate variables target
@@ -243,7 +281,7 @@ partial def translate (variables : Variables) : Cel.Expr → Except String (Stri
     | "==", _, _ | "!=", _, _ =>
       if firstType.scalar && same then lift s!"(· {operator} ·)" .bool else throw s!"can't compare a {firstType.name} with {operator}"
     | "<", _, _ | "<=", _, _ | ">", _, _ | ">=", _, _ =>
-      if same && (firstType.name == "int" || firstType.name == "string") then lift s!"(fun first second => decide (first {operator} second))" .bool
+      if same && ["int", "string", "duration"].contains firstType.name then lift s!"(fun first second => decide (first {operator} second))" .bool
       else throw s!"can't order a {firstType.name}"
     | "+", .int, .int | "-", .int, .int | "*", .int, .int => lift s!"(· {operator} ·)" .int
     | "/", .int, .int => pure (s!"(Cel.divide {first} {second})", .int)
@@ -300,7 +338,8 @@ def isStruct (schema : Json) : Bool := str? schema "type" == some "object" && !(
 def withoutProperties (schema : Json) (excluded : List String) : Json :=
   schema.setObjVal! "properties" (Json.mkObj ((properties schema).filter fun (f, _) => !excluded.contains f))
 
-def checks (path : String) (schema : Json) (self : Option (String × CelType)) : GenM (List String) :=
+def checks (path : String) (schema : Json) (self : Option (String × CelType)) (variables : Variables := []) :
+    GenM (List String) :=
   (rules schema).filterMapM fun rule => do
     let text := (str? rule "rule").getD ""
     if (text.splitOn "oldSelf").length > 1 then
@@ -309,7 +348,7 @@ def checks (path : String) (schema : Json) (self : Option (String × CelType)) :
     let message := (str? rule "message").getD s!"failed rule: {text}"
     let check : Except String String := do
       let some (self, type) := self | throw "the field has a type togepi can't check"
-      let (term, .bool) ← translate [("self", self, type)] (← Cel.parse text) | throw "the rule isn't a boolean"
+      let (term, .bool) ← translate (("self", self, type) :: variables) (← Cel.parse text) | throw "the rule isn't a boolean"
       pure s!"(Cel.check {term} {literal (if path.isEmpty then message else s!"{path}: {message}")})"
     match check with
     | .ok check =>
@@ -317,8 +356,8 @@ def checks (path : String) (schema : Json) (self : Option (String × CelType)) :
       return some check
     | .error reason => skip path text reason; return none
 
-def selfChecks (path : String) (schema : Json) (bound : String) : GenM (List String) :=
-  checks path schema <| (celType schema).map fun (type, convert) =>
+def selfChecks (path : String) (schema : Json) (bound : String) (variables : Variables := []) : GenM (List String) :=
+  checks path schema (variables := variables) <| (celType schema).map fun (type, convert) =>
     (match convert with
       | some f => s!"((some {bound}).map {f})"
       | none => s!"(some {bound})", type)
@@ -433,9 +472,10 @@ def crdVersion (kind group scope : String) (version : Json) : Except String (Str
     let parameter := if namespaced then "(scope : Namespace)" else "(scope : Unit)"
     emit (structSource kind parameter (str? schema "description") fields (required schema))
     let own ← selfChecks "" (withoutProperties schema ["apiVersion", "kind", "metadata", "status"]) "value"
+      [("metadata.name", "(some _name)", .string)]
     let found := own ++ (← violationTerms "" fields (required schema))
     unless found.isEmpty do
-      emit s!"instance : Validations {kind} := ⟨fun value =>\n  {" ++\n    ".intercalate found}⟩\n"
+      emit s!"instance : Validations {kind} := ⟨fun _name value =>\n  {" ++\n    ".intercalate found}⟩\n"
     emit s!"instance : Kind {kind} := ⟨⟨{literal group}, {literal name}, {literal kind}⟩⟩\n"
     let status := ((properties schema).lookup "status").getD .null
     if ((properties status).lookup "conditions").isSome then

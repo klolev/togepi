@@ -109,7 +109,10 @@ open Lean Elab Command in
 namespace Tests.Codegen
 
 def gear (ns : Namespace) : Object Generated.V1.Widget ns :=
-  { metadata.name := "gear", body.spec := { size := .Small, type := "spur", labels := { "color" := "red" } } }
+  { metadata.name := "gear"
+    body.spec := {
+      size := .Small, type := "spur", labels := { "color" := "red", "team" := "home" }
+      address := some "fd00::1", timeout := some "1m" } }
 
 def gears : Manifest := .of (namespaced "prod" gear)
 
@@ -119,7 +122,10 @@ def broken (ns : Namespace) : Object Generated.V1.Widget ns :=
       size := .Small
       replicas := some 5
       type := "worm"
-      labels := { "reserved/owner" := "me", "app.example.com/tier" := "gold", "note" := String.ofList (List.replicate 64 'x') }
+      labels := { "reserved/owner" := "me", "app.example.com/tier" := "gold", "note" := String.ofList (List.replicate 64 'x'),
+                  "team" := "a", "team-b" := "b", "-bad" := "c" }
+      address := some "192.168.01.1"
+      timeout := some "1m30s"
       parts := { "tooth" := { count := 0 }, "cog" := { count := 500 } }
       matrix := [[1], []] } }
 
@@ -131,12 +137,17 @@ Widget prod/broken: spec: replicas and enabled must be set together
 Widget prod/broken: spec: small widgets run at most 3 replicas
 Widget prod/broken: spec: failed rule: !has(self.type) || self.type in ['spur', 'helical']
 Widget prod/broken: spec: types start with s
+Widget prod/broken: spec.address: address must be an IP address
 Widget prod/broken: spec.labels: label keys under reserved/ belong to the operator
 Widget prod/broken: spec.labels: label keys under example.com/ belong to the operator
+Widget prod/broken: spec.labels: label keys must be qualified names
+Widget prod/broken: spec.labels: labels total at most 120 bytes
+Widget prod/broken: spec.labels: at most one team label
 Widget prod/broken: spec.labels: label values are at most 63 characters
 Widget prod/broken: spec.matrix: matrix rows can't be empty
 Widget prod/broken: spec.parts.count: count must be positive
 Widget prod/broken: spec.parts: a part comes at most 100 times
+Widget prod/broken: spec.timeout: timeout is at most a minute
 -/
 #guard_msgs in
 example : Manifest := .of (namespaced "prod" broken)
@@ -163,5 +174,21 @@ def haystacks : List String :=
     unless Togepi.Cel.matchesRegex (Regex.Syntax.Parser.parse! pattern) haystack == expected do
       IO.println s!"{pattern} on {repr haystack}: lean-regex says {expected}"
   IO.println s!"the derivative matcher agrees with lean-regex on {cases.length} cases"
+
+end Tests.Codegen
+
+namespace Tests.Codegen
+
+def longName (ns : Namespace) : Object Generated.V1.Widget ns :=
+  { metadata.name := "a-very-long-widget", body.spec := { size := .Large } }
+
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: invalid bundle:
+Widget prod/a-very-long-widget: widget names are at most 12 characters
+-/
+#guard_msgs in
+example : Manifest := .of (namespaced "prod" longName)
 
 end Tests.Codegen

@@ -20,6 +20,8 @@ spec:
           x-kubernetes-validations:
             - rule: has(self.spec)
               message: a widget needs a spec
+            - rule: size(self.metadata.name) <= 12
+              message: widget names are at most 12 characters
           properties:
             apiVersion: {type: string}
             kind: {type: string}
@@ -49,6 +51,16 @@ spec:
                 port:
                   x-kubernetes-int-or-string: true
                 type: {type: string}
+                address:
+                  type: string
+                  x-kubernetes-validations:
+                    - rule: isIP(self)
+                      message: address must be an IP address
+                timeout:
+                  type: string
+                  x-kubernetes-validations:
+                    - rule: duration(self).getSeconds() <= 60
+                      message: timeout is at most a minute
                 labels:
                   type: object
                   additionalProperties:
@@ -61,6 +73,12 @@ spec:
                       message: label keys under reserved/ belong to the operator
                     - rule: "self.all(k, !k.matches('^([^/]*[.])?example[.]com/'))"
                       message: label keys under example.com/ belong to the operator
+                    - rule: self.all(k, !format.qualifiedName().validate(k).hasValue())
+                      message: label keys must be qualified names
+                    - rule: self.map(k, size(bytes(k)) + size(bytes(self[k]))).sum() <= 120
+                      message: labels total at most 120 bytes
+                    - rule: size(self.filter(k, k.startsWith('team'))) <= 1
+                      message: at most one team label
                 settings:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true

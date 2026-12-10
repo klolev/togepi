@@ -126,7 +126,7 @@ instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims
   ⟨fun o =>
     { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body
       recreateOnChange := o.metadata.recreateOnChange, readiness := Readiness.readiness α
-      podSecurity := PodSecurityChecks.violations o.body, problems := (Validations.violations o.body).map (s!"{o.id}: {·}") }⟩
+      podSecurity := PodSecurityChecks.violations o.body, problems := (Validations.violations o.metadata.name o.body).map (s!"{o.id}: {·}") }⟩
 
 def AnyObject.key (o : AnyObject) : Option Kubeconfig × ObjectId := (o.cluster, o.id)
 
