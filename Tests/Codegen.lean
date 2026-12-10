@@ -119,8 +119,9 @@ def broken (ns : Namespace) : Object Generated.V1.Widget ns :=
       size := .Small
       replicas := some 5
       type := "worm"
-      labels := { "reserved/owner" := "me", "app.example.com/tier" := "gold" }
-      parts := { "tooth" := { count := 0 } } } }
+      labels := { "reserved/owner" := "me", "app.example.com/tier" := "gold", "note" := String.ofList (List.replicate 64 'x') }
+      parts := { "tooth" := { count := 0 }, "cog" := { count := 500 } }
+      matrix := [[1], []] } }
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
@@ -132,7 +133,10 @@ Widget prod/broken: spec: failed rule: !has(self.type) || self.type in ['spur', 
 Widget prod/broken: spec: types start with s
 Widget prod/broken: spec.labels: label keys under reserved/ belong to the operator
 Widget prod/broken: spec.labels: label keys under example.com/ belong to the operator
+Widget prod/broken: spec.labels: label values are at most 63 characters
+Widget prod/broken: spec.matrix: matrix rows can't be empty
 Widget prod/broken: spec.parts.count: count must be positive
+Widget prod/broken: spec.parts: a part comes at most 100 times
 -/
 #guard_msgs in
 example : Manifest := .of (namespaced "prod" broken)

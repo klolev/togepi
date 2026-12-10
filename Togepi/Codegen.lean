@@ -287,17 +287,20 @@ def freshName (base : String) : GenM String := do
   return name
 
 def skip (path : String) (rule : String) (reason : String) : GenM Unit :=
-  modify fun s => { s with report.skipped := s.report.skipped ++ [s!"{path}: {rule} ({reason})"] }
+  let location := if path.isEmpty then "" else s!"{path}: "
+  modify fun s => { s with report.skipped := s.report.skipped ++ [s!"{location}{rule} ({reason})"] }
 
 def rules (schema : Json) : List Json :=
   match obj? schema "x-kubernetes-validations" with
   | some (.arr rules) => rules.toList
   | _ => []
 
-def skipAll (path : String) (schema : Json) (reason : String) : GenM Unit := do
-  for rule in rules schema do skip path ((str? rule "rule").getD "") reason
+def isStruct (schema : Json) : Bool := str? schema "type" == some "object" && !(properties schema).isEmpty
 
-def ruleChecks (path field : String) (schema : Json) (isRequired : Bool) : GenM (List String) :=
+def withoutProperties (schema : Json) (excluded : List String) : Json :=
+  schema.setObjVal! "properties" (Json.mkObj ((properties schema).filter fun (f, _) => !excluded.contains f))
+
+def checks (path : String) (schema : Json) (self : Option (String × CelType)) : GenM (List String) :=
   (rules schema).filterMapM fun rule => do
     let text := (str? rule "rule").getD ""
     if (text.splitOn "oldSelf").length > 1 then
@@ -305,17 +308,27 @@ def ruleChecks (path field : String) (schema : Json) (isRequired : Bool) : GenM 
       return none
     let message := (str? rule "message").getD s!"failed rule: {text}"
     let check : Except String String := do
-      let some (type, convert) := celType schema | throw "the field has a type togepi can't check"
-      let access := fieldAccess field schema isRequired convert
-      let (term, .bool) ← translate [("self", access.value "value", type)] (← Cel.parse text) | throw "the rule isn't a boolean"
-      let check := s!"Cel.check {term} {literal s!"{path}: {message}"}"
-      let present := access.present "value"
-      pure (if present == "true" then s!"({check})" else s!"(if {present} then {check} else [])")
+      let some (self, type) := self | throw "the field has a type togepi can't check"
+      let (term, .bool) ← translate [("self", self, type)] (← Cel.parse text) | throw "the rule isn't a boolean"
+      pure s!"(Cel.check {term} {literal (if path.isEmpty then message else s!"{path}: {message}")})"
     match check with
     | .ok check =>
       modify fun s => { s with report.checked := s.report.checked + 1 }
       return some check
     | .error reason => skip path text reason; return none
+
+def selfChecks (path : String) (schema : Json) (bound : String) : GenM (List String) :=
+  checks path schema <| (celType schema).map fun (type, convert) =>
+    (match convert with
+      | some f => s!"((some {bound}).map {f})"
+      | none => s!"(some {bound})", type)
+
+def ruleChecks (path field : String) (schema : Json) (isRequired : Bool) : GenM (List String) := do
+  if isStruct schema then return []
+  let access (convert : Option String) := fieldAccess field schema isRequired convert
+  let present := (access none).present "value"
+  let found ← checks path schema ((celType schema).map fun (type, convert) => ((access convert).value "value", type))
+  return found.map fun check => if present == "true" then check else s!"(if {present} then {check} else [])"
 
 def violationTerms (path : String) (fields : List (String × Json × FieldType)) (requiredFields : List String) :
     GenM (List String) := do
@@ -353,7 +366,6 @@ partial def fieldType (owner : String) (field : String) (schema : Json) (path : 
   | some "boolean" => return { type := "Bool" }
   | some "array" =>
     let items := (obj? schema "items").getD .null
-    skipAll path items "rules on list items aren't checked yet"
     match keyedField schema nested with
     | some key =>
       let (element, checked) ← structType (owner ++ pascal field) items [key] path
@@ -362,18 +374,23 @@ partial def fieldType (owner : String) (field : String) (schema : Json) (path : 
                violations := if checked then some (s!"({·}.entries.flatMap fun (_, element) => {element}.violations element)") else none }
     | none =>
       let element ← fieldType owner field items path (nested := true)
+      let elementChecks := (← if isStruct items then pure [] else selfChecks path items "element")
+        ++ (element.violations.map (· "element")).toList
       return { type := s!"List {parenthesized element.type}", empty := some "[]"
-               violations := element.violations.map fun f v => s!"({v}.flatMap fun element => {f "element"})" }
+               violations := if elementChecks.isEmpty then none else
+                 some fun v => s!"({v}.flatMap fun element => {" ++ ".intercalate elementChecks})" }
   | some "object" =>
     if !(properties schema).isEmpty then
       let (name, checked) ← structType (owner ++ pascal field) schema [] path
       return { type := name, violations := if checked then some (s!"({name}.violations {·})") else none }
     match obj? schema "additionalProperties" with
     | some values@(.obj _) =>
-      skipAll path values "rules on map values aren't checked yet"
       let value ← fieldType owner field values path (nested := true)
+      let valueChecks := (← if isStruct values then pure [] else selfChecks path values "element")
+        ++ (value.violations.map (· "element")).toList
       return { type := s!"KeyMap {parenthesized value.type}", render := (s!"{·}.toJsonWith toJson"), custom := true, empty := some "{}"
-               violations := value.violations.map fun f v => s!"({v}.entries.flatMap fun (_, element) => {f "element"})" }
+               violations := if valueChecks.isEmpty then none else
+                 some fun v => s!"({v}.entries.flatMap fun (_, element) => {" ++ ".intercalate valueChecks})" }
     | _ => return { type := "Json" }
   | _ => return { type := "Json" }
 
@@ -383,9 +400,9 @@ partial def structType (name : String) (schema : Json) (excluded : List String) 
     let t ← fieldType name field fieldSchema s!"{path}.{field}"
     return (field, fieldSchema, t)
   emit (structSource name "" (str? schema "description") fields (required schema))
-  let checks ← violationTerms path fields (required schema)
-  if checks.isEmpty then return (name, false)
-  emit s!"def {name}.violations (value : {name}) : List String :=\n  {" ++\n    ".intercalate checks}\n"
+  let found := (← selfChecks path (withoutProperties schema excluded) "value") ++ (← violationTerms path fields (required schema))
+  if found.isEmpty then return (name, false)
+  emit s!"def {name}.violations (value : {name}) : List String :=\n  {" ++\n    ".intercalate found}\n"
   return (name, true)
 
 partial def structSource (name parameter : String) (description : Option String) (fields : List (String × Json × FieldType))
@@ -415,10 +432,10 @@ def crdVersion (kind group scope : String) (version : Json) : Except String (Str
     let fields ← top.mapM fun (field, fieldSchema) => do return (field, fieldSchema, ← fieldType kind field fieldSchema field)
     let parameter := if namespaced then "(scope : Namespace)" else "(scope : Unit)"
     emit (structSource kind parameter (str? schema "description") fields (required schema))
-    skipAll kind schema "rules on the whole object aren't checked yet"
-    let checks ← violationTerms "" fields (required schema)
-    unless checks.isEmpty do
-      emit s!"instance : Validations {kind} := ⟨fun value =>\n  {" ++\n    ".intercalate checks}⟩\n"
+    let own ← selfChecks "" (withoutProperties schema ["apiVersion", "kind", "metadata", "status"]) "value"
+    let found := own ++ (← violationTerms "" fields (required schema))
+    unless found.isEmpty do
+      emit s!"instance : Validations {kind} := ⟨fun value =>\n  {" ++\n    ".intercalate found}⟩\n"
     emit s!"instance : Kind {kind} := ⟨⟨{literal group}, {literal name}, {literal kind}⟩⟩\n"
     let status := ((properties schema).lookup "status").getD .null
     if ((properties status).lookup "conditions").isSome then
