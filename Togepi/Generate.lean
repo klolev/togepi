@@ -2,6 +2,7 @@ module
 
 public import Togepi.Resolve
 public import Togepi.Codegen
+public import Togepi.History
 
 @[expose] public section
 
@@ -62,8 +63,46 @@ def placeInRelease (objects : List Json) : List Json :=
     if clusterKinds.contains (kindOf object) || (metadata.getObjVal? "namespace").isOk then some object
     else some (object.setObjVal! "metadata" (metadata.setObjVal! "namespace" Codegen.releaseNamespace))
 
-def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (cache output : System.FilePath) :
-    IO (List String) := do
+structure Rendered where
+  text : String
+  objects : List Json
+  chart : Bool
+  lookup : Option (String × String × Json)
+
+def render (cache : System.FilePath) (name : String) (d : Dependency) (locked : LockEntry) : IO Rendered := do
+  let paths ← locked.artifacts.mapM (cachedArtifact cache)
+  let lookup := match d.source, paths with
+    | .helm _ _ release, [path] => if release.lookup then some (path.toString, release.name.getD name, release.values) else none
+    | _, _ => none
+  let (texts, chart) ← match d.source with
+    | .helm _ _ release => do
+      pure (← paths.mapM (renderChart (release.name.getD name) release.values · (cache / "values.json")), true)
+    | _ => do pure (← paths.mapM IO.FS.readFile, false)
+  let text := "\n---\n".intercalate texts
+  let objects ← IO.ofExcept (Yaml.parse text)
+  return ⟨text, if chart then placeInRelease objects else objects, chart, lookup⟩
+
+def definitionsOf (objects : List Json) : History.Definitions :=
+  (objects.filter isCrd).filterMap fun crd => do
+    return (← ((crd.getObjValD "metadata").getObjValAs? String "name").toOption, crd)
+
+def historyDirectory (version : String) : String :=
+  "V" ++ (withoutV version).map fun c => if c.isAlphanum then c else '_'
+
+def advanceHistory (dependencies : Dependencies) (previous current : List (String × LockEntry))
+    (history : List (String × List History.Entry)) (cache : System.FilePath) : IO (List (String × List History.Entry)) :=
+  dependencies.entries.entries.filterMapM fun (name, d) => do
+    let entries := (history.lookup name).getD []
+    let some now := current.lookup name | return none
+    let some before := previous.lookup name | return some (name, entries)
+    if before.version == now.version || before.artifacts.isEmpty || now.artifacts.isEmpty then return some (name, entries)
+    let older := definitionsOf (← render cache name d before).objects
+    let newer := definitionsOf (← render cache name d now).objects
+    return some (name, ← IO.ofExcept ((History.advance before.version older entries now.version newer).mapError
+      (IO.userError s!"{name}: can't rebuild its history: {·}")))
+
+def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (cache output : System.FilePath)
+    (history : List (String × List History.Entry) := []) : IO (List String) := do
   if ← output.pathExists then IO.FS.removeDirAll output
   IO.FS.createDirAll output
   let mut modules := #[]
@@ -77,29 +116,36 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") (Codegen.pinModule moduleName locked.version locked.image)
       modules := modules.push moduleName
       continue
-    let artifacts := locked.artifacts
     let directory := output / Codegen.pascal name
-    let paths ← artifacts.mapM (cachedArtifact cache)
-    let lookup := match d.source, paths with
-      | .helm _ _ release, [path] => if release.lookup then some (path.toString, release.name.getD name, release.values) else none
-      | _, _ => none
-    let (texts, chart) ← match d.source with
-      | .helm _ _ release => do
-        pure (← paths.mapM (renderChart (release.name.getD name) release.values · (cache / "values.json")), true)
-      | _ => do pure (← paths.mapM IO.FS.readFile, false)
-    let text := "\n---\n".intercalate texts
-    let objects ← IO.ofExcept (Yaml.parse text)
-    let objects := if chart then placeInRelease objects else objects
+    let ⟨text, objects, chart, lookup⟩ ← render cache name d locked
     let mut report : Codegen.CelReport := {}
+    let mut current : List (String × String × List (String × String)) := []
     for crd in objects.filter isCrd do
-      let (kind, source, crdReport) ← IO.ofExcept ((Codegen.crdModule moduleName crd).mapError (s!"{name}: {·}"))
-      report := { checked := report.checked + crdReport.checked, transitions := report.transitions + crdReport.transitions
-                  skipped := report.skipped ++ crdReport.skipped }
+      let generated ← IO.ofExcept ((Codegen.crdModule moduleName crd (versionName := some locked.version)).mapError
+        (s!"{name}: {·}"))
+      report := { checked := report.checked + generated.report.checked
+                  transitions := report.transitions + generated.report.transitions
+                  skipped := report.skipped ++ generated.report.skipped }
       IO.FS.createDirAll directory
-      IO.FS.writeFile (directory / s!"{kind}.lean") source
-      modules := modules.push s!"{moduleName}.{kind}"
+      IO.FS.writeFile (directory / s!"{generated.kind}.lean") generated.source
+      modules := modules.push s!"{moduleName}.{generated.kind}"
+      if let some (definition, _) := (definitionsOf [crd]).head? then
+        current := (definition, s!"{moduleName}.{generated.kind}", generated.known) :: current
+    let retained ← IO.ofExcept ((History.versions (definitionsOf objects) ((history.lookup name).getD [])).mapError
+      (IO.userError s!"{name}: can't rebuild its history: {·}"))
+    for (version, definitions) in retained do
+      let folder := historyDirectory version
+      for (definition, crd) in definitions do
+        let (imports, shared) := match current.lookup definition with
+          | some (module, known) => ([module], known)
+          | none => ([], [])
+        let generated ← IO.ofExcept ((Codegen.crdModule s!"{moduleName}.«{version}»" crd (shared := some shared)
+          (imports := imports)).mapError (s!"{name} {version}: {·}"))
+        IO.FS.createDirAll (directory / "History" / folder)
+        IO.FS.writeFile (directory / "History" / folder / s!"{generated.kind}.lean") generated.source
+        modules := modules.push s!"{moduleName}.History.{folder}.{generated.kind}"
     if report.checked + report.transitions + report.skipped.length > 0 then
-      IO.println s!"{name}: {report.checked} CEL rules checked at compile time, {report.transitions} need the live object, {report.skipped.length} not checked"
+      IO.println s!"{name}: {report.checked} CEL rules checked at compile time, {report.transitions} checked against the deployed object, {report.skipped.length} not checked"
       for skipped in report.skipped do IO.println s!"  {skipped}"
     if chart then
       let source ← IO.ofExcept ((Codegen.releaseModule moduleName objects lookup locked.version).mapError (s!"{name}: {·}"))

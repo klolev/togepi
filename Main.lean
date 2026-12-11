@@ -1,10 +1,11 @@
 import Togepi
 import Togepi.Generate
 import Togepi.Cluster
+import Togepi.Deployed
 open Lean Togepi
 
 def usage : String :=
-  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi export <manifest>        print a built Manifest as YAML, e.g. togepi export MyInfra.prod\n  togepi diff <manifest>          show what apply would change in the current kubeconfig context\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff and apply take --context <name> to pick a kubeconfig context for manifests without kubeconfig blocks"
+  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest>          compare a Manifest with its deployed commit (or --against <revision>)\n  togepi diff <manifest>          show what apply would change in the current kubeconfig context\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply take --context <name> to pick a kubeconfig context for manifests without kubeconfig blocks"
 
 def libraryName (project : String) : String :=
   String.join <| (project.splitOn "-").map fun part => part.capitalize
@@ -82,18 +83,39 @@ unsafe def reporting (action : IO Unit) : IO UInt32 := do
 unsafe def exportManifest (name : String) : IO UInt32 := reporting do
   IO.print (← load Manifest ``Manifest name.toName).toYaml
 
+unsafe def exportJson (name : String) : IO UInt32 := reporting do
+  IO.println (← load Manifest ``Manifest name.toName).exported.compress
+
+unsafe def planManifest (name : String) (context against : Option String) : IO UInt32 := do
+  let mut refused := false
+  try
+    match ← (← load Manifest ``Manifest name.toName).plan name context against with
+    | none => throw <| .userError "no deployed commit is recorded and no --against revision was given"
+    | some planned =>
+      IO.print planned.report
+      refused := !planned.problems.isEmpty
+  catch e =>
+    IO.eprintln s!"togepi: {e}"
+    return 1
+  return if refused then 1 else 0
+
 def cache : System.FilePath := ".lake" / "togepi" / "artifacts"
 
+def historyFile : System.FilePath := "togepi.history.json"
+
 def generateVendor (dependencies : Dependencies) : IO Unit := do
-  let modules ← generate dependencies (← readLock "togepi.lock") cache "Vendor"
+  let modules ← generate dependencies (← readLock "togepi.lock") cache "Vendor" (← History.read historyFile)
   IO.println s!"generated {modules.length} modules in Vendor/"
 
 unsafe def update (name : String) : IO UInt32 := reporting do
   let dependencies ← load Dependencies ``Dependencies name.toName
+  let previous ← if ← System.FilePath.pathExists "togepi.lock" then readLock "togepi.lock" else pure []
   let locked ← resolveAll dependencies cache
   IO.FS.writeFile "togepi.lock" (lockfileYaml locked)
   for (name, l) in locked do
     IO.println s!"{name} {l.requested} → {l.resolved.version} ({l.artifacts.length} files)"
+  History.write historyFile
+    (← advanceHistory dependencies previous (← readLock "togepi.lock") (← History.read historyFile) cache)
   generateVendor dependencies
 
 unsafe def regenerate (name : String) : IO UInt32 := reporting do
@@ -108,8 +130,12 @@ unsafe def main : List String → IO UInt32
   | ["update", name] => update name
   | ["generate", name] => regenerate name
   | ["export", name] => exportManifest name
+  | ["export", name, "--json"] => exportJson name
+  | ["plan", name] => planManifest name none none
+  | ["plan", name, "--against", revision] => planManifest name none revision
+  | ["plan", name, "--context", context] => planManifest name context none
   | ["diff", name] => reconcile Manifest.diff name
   | ["diff", name, "--context", context] => reconcile Manifest.diff name context
-  | ["apply", name] => reconcile Manifest.apply name
-  | ["apply", name, "--context", context] => reconcile Manifest.apply name context
+  | ["apply", name] => reconcile Manifest.deploy name
+  | ["apply", name, "--context", context] => reconcile Manifest.deploy name context
   | _ => do IO.eprintln usage; return 1

@@ -1,5 +1,5 @@
 import Togepi
-open Lean (Json ToJson toJson JsonNumber)
+open Lean (Json ToJson toJson FromJson fromJson? JsonNumber)
 open Togepi
 
 namespace Tests.Generated.V1
@@ -10,9 +10,15 @@ structure WidgetSpecParts where
 instance : ToJson WidgetSpecParts where
   toJson value := compactObject [("count", toJson value.count)]
 
+instance : FromJson WidgetSpecParts where
+  fromJson? json := return { count := ← Decode.required json "count" }
+
 def WidgetSpecParts.violations (value : WidgetSpecParts) : List String :=
   (Cel.check (Cel.map2 (fun first second => decide (first <= second)) ((some value).bind fun parent => (some parent.count)) (some (100 : Int))) "spec.parts: a part comes at most 100 times") ++
     (Cel.check (Cel.map2 (fun first second => decide (first >= second)) (some value.count) (some (1 : Int))) "spec.parts.count: count must be positive")
+
+def WidgetSpecParts.transitions (old value : WidgetSpecParts) : List String :=
+  (Cel.check (Cel.map2 (fun first second => decide (first >= second)) ((some value).bind fun parent => (some parent.count)) ((some old).bind fun parent => (some parent.count))) "spec.parts: parts can't shrink")
 
 /-- How big the widget is. -/
 inductive WidgetSpecSize where
@@ -23,6 +29,12 @@ instance : ToJson WidgetSpecSize where
   toJson
     | .Small => Json.str "Small"
     | .Large => Json.str "Large"
+
+instance : FromJson WidgetSpecSize where
+  fromJson?
+    | .str "Small" => pure .Small
+    | .str "Large" => pure .Large
+    | _ => .error "expected one of Small, Large"
 
 instance : ToString WidgetSpecSize where
   toString
@@ -48,6 +60,9 @@ structure WidgetSpec where
 instance : ToJson WidgetSpec where
   toJson value := compactObject [("address", toJson value.address), ("choice", toJson value.choice), ("enabled", toJson value.enabled), ("labels", value.labels.toJsonWith toJson), ("matrix", toJson value.matrix), ("parts", value.parts.toNamedList "name"), ("port", toJson value.port), ("ratio", toJson value.ratio), ("replicas", toJson value.replicas), ("settings", toJson value.settings), ("size", toJson value.size), ("timeout", toJson value.timeout), ("type", toJson value.type)]
 
+instance : FromJson WidgetSpec where
+  fromJson? json := return { address := ← Decode.optional json "address", choice := ← Decode.optional json "choice", enabled := ← Decode.optional json "enabled", labels := ← Decode.withDefault json "labels" {}, matrix := ← Decode.withDefault json "matrix" [], parts := ← Decode.named "name" json "parts", port := ← Decode.optional json "port", ratio := ← Decode.optional json "ratio", replicas := ← Decode.optional json "replicas", settings := ← Decode.optional json "settings", size := ← Decode.required json "size", timeout := ← Decode.optional json "timeout", type := ← Decode.optional json "type" }
+
 def WidgetSpec.violations (value : WidgetSpec) : List String :=
   (Cel.check (Cel.map2 (· == ·) ((some value).map fun parent => parent.replicas.isSome) ((some value).map fun parent => parent.enabled.isSome)) "spec: replicas and enabled must be set together") ++
     (Cel.check (Cel.or (Cel.or (Cel.map2 (· != ·) ((some value).bind fun parent => ((some parent.size).map toString)) (some "Small")) (((some value).map fun parent => parent.replicas.isSome).map (!·))) (Cel.map2 (fun first second => decide (first <= second)) ((some value).bind fun parent => parent.replicas) (some (3 : Int)))) "spec: small widgets run at most 3 replicas") ++
@@ -64,6 +79,12 @@ def WidgetSpec.violations (value : WidgetSpec) : List String :=
     (value.parts.entries.flatMap fun (_, element) => WidgetSpecParts.violations element) ++
     (if value.timeout.isSome then (Cel.check (Cel.map2 (fun first second => decide (first <= second)) ((value.timeout.bind Cel.parseDuration).map (·.tdiv 1000000000)) (some (60 : Int))) "spec.timeout: timeout is at most a minute") else [])
 
+def WidgetSpec.transitions (old value : WidgetSpec) : List String :=
+  (Cel.check (Cel.map2 (· == ·) ((some value).bind fun parent => parent.type) ((some old).bind fun parent => parent.type)) "spec: type is immutable") ++
+    (Cel.matched old.labels value.labels fun previous element => (Cel.check (Cel.or (Cel.map2 (· == ·) (some element) (some previous)) ((Cel.map2 Cel.startsWith (some element) (some "fixed-")).map (!·))) "spec.labels: fixed label values can't change")) ++
+    (Cel.matched old.parts value.parts WidgetSpecParts.transitions) ++
+    (if old.replicas.isSome && value.replicas.isSome then (Cel.check (Cel.map2 (fun first second => decide (first >= second)) value.replicas old.replicas) "spec.replicas: replicas can only grow") else [])
+
 /-- A widget. Comments like - / must not break docs. -/
 structure Widget (scope : Namespace) where
   spec : WidgetSpec
@@ -71,16 +92,31 @@ structure Widget (scope : Namespace) where
 instance : ToJson (Widget scope) where
   toJson value := compactObject [("spec", toJson value.spec)]
 
+instance : FromJson (Widget scope) where
+  fromJson? json := return { spec := ← Decode.required json "spec" }
+
 instance : Validations Widget := ⟨fun _name value =>
   (Cel.check ((some value).map fun _ => true) "a widget needs a spec") ++
     (Cel.check (Cel.map2 (fun first second => decide (first <= second)) ((some _name).map fun value => (value.length : Int)) (some (12 : Int))) "widget names are at most 12 characters") ++
     (WidgetSpec.violations value.spec)⟩
+
+instance : Transitions Widget := ⟨fun _name json value =>
+  match Decode.like value json with
+  | .ok old =>
+    (WidgetSpec.transitions old.spec value.spec)
+  | .error message => [s!"the deployed object doesn't fit this version's types: {message}"]⟩
 
 instance : Kind Widget := ⟨⟨"example.com", "v1", "Widget"⟩⟩
 
 instance (priority := low) : Readiness Widget := ⟨some (.condition "Ready")⟩
 
 end Tests.Generated.V1
+
+namespace Tests.Generated.«2.0.0».V1
+
+abbrev Widget := Tests.Generated.V1.Widget
+
+end Tests.Generated.«2.0.0».V1
 
 namespace Tests.Generated.V2beta1
 
@@ -90,12 +126,24 @@ structure WidgetSpec where
 instance : ToJson WidgetSpec where
   toJson value := compactObject [("size", toJson value.size)]
 
+instance : FromJson WidgetSpec where
+  fromJson? json := return { size := ← Decode.optional json "size" }
+
 structure Widget (scope : Namespace) where
   spec : Option WidgetSpec := none
 
 instance : ToJson (Widget scope) where
   toJson value := compactObject [("spec", toJson value.spec)]
 
+instance : FromJson (Widget scope) where
+  fromJson? json := return { spec := ← Decode.optional json "spec" }
+
 instance : Kind Widget := ⟨⟨"example.com", "v2beta1", "Widget"⟩⟩
 
 end Tests.Generated.V2beta1
+
+namespace Tests.Generated.«2.0.0».V2beta1
+
+abbrev Widget := Tests.Generated.V2beta1.Widget
+
+end Tests.Generated.«2.0.0».V2beta1

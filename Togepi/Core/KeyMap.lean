@@ -5,7 +5,7 @@ public meta import Lean.Elab.Tactic
 
 @[expose] public section
 
-open Lean (Json ToJson toJson)
+open Lean (Json ToJson toJson FromJson fromJson?)
 
 namespace Togepi
 
@@ -79,6 +79,22 @@ def KeyMap.toJsonWith (m : KeyMap β) (render : β → Json) : Json :=
 
 def KeyMap.toNamedList [ToJson β] (m : KeyMap β) (key := "name") : Json :=
   toJson <| m.entries.map fun (k, v) => (toJson v).mergeObj (Json.mkObj [(key, toJson k)])
+
+def KeyMap.decode (pairs : List (String × β)) : Except String (KeyMap β) :=
+  if unique : (pairs.map (·.1)).Nodup then .ok ⟨pairs, unique⟩
+  else .error s!"duplicate keys: {", ".intercalate ((pairs.map (·.1)).filter fun key => (pairs.map (·.1)).count key > 1).eraseDups}"
+
+instance [FromJson β] : FromJson (KeyMap β) where
+  fromJson?
+    | .null => pure {}
+    | .obj fields => do KeyMap.decode (← fields.toList.mapM fun (key, value) => return (key, ← fromJson? value))
+    | _ => .error "expected an object"
+
+def KeyMap.ofNamedList [FromJson β] (key : String) : Json → Except String (KeyMap β)
+  | .null => pure {}
+  | .arr items => do
+    KeyMap.decode (← items.toList.mapM fun item => do return (← item.getObjValAs? String key, ← fromJson? item))
+  | _ => .error "expected a list"
 
 abbrev StringMap := KeyMap String
 

@@ -45,7 +45,12 @@ spec:
                   description: How big the widget is.
                   type: string
                   enum: [Small, Large]
-                replicas: {type: integer, format: int32}
+                replicas:
+                  type: integer
+                  format: int32
+                  x-kubernetes-validations:
+                    - rule: self >= oldSelf
+                      message: replicas can only grow
                 ratio: {type: number}
                 enabled: {type: boolean}
                 port:
@@ -54,6 +59,9 @@ spec:
                 address:
                   type: string
                   x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: address is immutable
+                      optionalOldSelf: true
                     - rule: isIP(self)
                       message: address must be an IP address
                 timeout:
@@ -68,6 +76,8 @@ spec:
                     x-kubernetes-validations:
                       - rule: size(self) <= 63
                         message: label values are at most 63 characters
+                      - rule: self == oldSelf || !self.startsWith('fixed-')
+                        message: fixed label values can't change
                   x-kubernetes-validations:
                     - rule: self.all(k, !k.startsWith('reserved/'))
                       message: label keys under reserved/ belong to the operator
@@ -92,6 +102,8 @@ spec:
                     x-kubernetes-validations:
                       - rule: self.count <= 100
                         message: a part comes at most 100 times
+                      - rule: self.count >= oldSelf.count
+                        message: parts can't shrink
                     properties:
                       name: {type: string}
                       count:

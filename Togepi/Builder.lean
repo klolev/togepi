@@ -43,7 +43,7 @@ def Builder.waitFor (objects : List ObjectId) : Builder Unit :=
 
 instance : Coe Bundle (Builder Unit) := ⟨(Builder.emit ·.objects)⟩
 
-instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] [Validations α] :
+instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] [Validations α] [Transitions α] [Persistent α] :
     CoeOut (Object (N := N) α ns l a) (Builder Unit) := ⟨(Builder.emit [·])⟩
 
 def Builder.emitIn (ns : Namespace) (objects : List AnyObject) : Builder Unit :=
@@ -55,7 +55,7 @@ instance : Applicative Namespaced where
   pure value := fun _ => pure value
   seq f value := fun ns => f ns <*> value () ns
 
-instance [Kind α] [∀ ns, ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] [Validations α] :
+instance [Kind α] [∀ ns, ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] [Validations α] [Transitions α] [Persistent α] :
     CoeOut ((ns : Namespace) → Object α ns l a) (Namespaced Unit) := ⟨fun f ns => Builder.emitIn ns [f ns]⟩
 
 instance : Coe (Namespace → Bundle) (Namespaced Unit) := ⟨fun f ns => Builder.emitIn ns (f ns).objects⟩
@@ -78,7 +78,7 @@ instance : Coe (Builder Unit) (Fleet Unit) := ⟨Fleet.mk⟩
 
 instance : Coe Bundle (Fleet Unit) := ⟨(⟨Builder.emit ·.objects⟩)⟩
 
-instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] [Validations α] :
+instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α] [Validations α] [Transitions α] [Persistent α] :
     CoeOut (Object (N := N) α ns l a) (Fleet Unit) := ⟨(⟨Builder.emit [·]⟩)⟩
 
 class Handle (c : Type) where
@@ -130,8 +130,8 @@ def kubeconfig (cluster : Kubeconfig) (body : Builder Unit) : Fleet Unit :=
       { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits, cluster := some cluster } }⟩
 
 def Manifest.of (fleet : Fleet Unit)
-    (valid : Manifest.Valid fleet.builder.bundle.objects fleet.builder.declarations.deferred := by valid_manifest) :
-    Manifest :=
-  ⟨fleet.builder.bundle, fleet.builder.declarations.deferred, valid⟩
+    (valid : Manifest.Valid fleet.builder.bundle.objects fleet.builder.declarations.deferred := by valid_manifest)
+    (acknowledged : List ObjectId := []) : Manifest :=
+  ⟨fleet.builder.bundle, fleet.builder.declarations.deferred, acknowledged, valid⟩
 
 end Togepi

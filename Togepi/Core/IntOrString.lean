@@ -4,7 +4,7 @@ public import Lean.Data.Json
 
 @[expose] public section
 
-open Lean (Json ToJson toJson)
+open Lean (Json ToJson toJson FromJson fromJson?)
 
 namespace Togepi
 
@@ -19,5 +19,10 @@ instance : ToJson IntOrString where
   toJson
     | .int value => toJson value
     | .string value => toJson value
+
+instance : FromJson IntOrString where
+  fromJson?
+    | .str value => pure (.string value)
+    | json => .int <$> fromJson? json
 
 end Togepi

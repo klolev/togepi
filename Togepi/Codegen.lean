@@ -154,13 +154,12 @@ partial def translate (variables : Variables) : Cel.Expr → Except String (Stri
   | .int value => pure (s!"(some ({value} : Int))", .int)
   | .string value => pure (s!"(some {literal value})", .string)
   | .bool value => pure (s!"(some {value})", .bool)
-  | .ident "oldSelf" => throw "it compares against the live object"
   | .select (.select (.ident "self") "metadata") "name" => match variables.lookup "metadata.name" with
     | some bound => pure bound
     | none => throw "only rules on the whole object can read metadata.name"
   | .ident name => match variables.lookup name with
     | some bound => pure bound
-    | none => throw s!"unknown variable {name}"
+    | none => throw (if name == "oldSelf" then "oldSelf isn't available here" else s!"unknown variable {name}")
   | .list elements => do
     let translated ← elements.mapM (translate variables)
     let some (_, type) := translated.head? | throw "empty list literals aren't supported"
@@ -279,7 +278,9 @@ partial def translate (variables : Variables) : Cel.Expr → Except String (Stri
       else throw "unsupported in"
     | "in", .string, .map _ => lift "(fun key elements => elements.keys.contains key)" .bool
     | "==", _, _ | "!=", _, _ =>
-      if firstType.scalar && same then lift s!"(· {operator} ·)" .bool else throw s!"can't compare a {firstType.name} with {operator}"
+      if !same then throw s!"can't compare a {firstType.name} with a {secondType.name}"
+      else if firstType.scalar then lift s!"(· {operator} ·)" .bool
+      else lift s!"(fun first second => toJson first {operator} toJson second)" .bool
     | "<", _, _ | "<=", _, _ | ">", _, _ | ">=", _, _ =>
       if same && ["int", "string", "duration"].contains firstType.name then lift s!"(fun first second => decide (first {operator} second))" .bool
       else throw s!"can't order a {firstType.name}"
@@ -302,6 +303,8 @@ structure FieldType where
   custom : Bool := false
   empty : Option String := none
   violations : Option (String → String) := none
+  transitions : Option (String → String → String) := none
+  named : Option String := none
   deriving Inhabited
 
 structure CelReport where
@@ -313,8 +316,31 @@ structure State where
   declarations : Array String := #[]
   names : List String := []
   report : CelReport := {}
+  scope : String := ""
+  version : String := ""
+  history : Bool := false
+  known : List (String × String) := []
+  shared : List (String × String) := []
 
 abbrev GenM := StateM State
+
+def structural : List String :=
+  [ "type", "properties", "items", "additionalProperties", "required", "enum", "x-kubernetes-int-or-string"
+  , "x-kubernetes-list-type", "x-kubernetes-list-map-keys" ]
+
+partial def shape : Json → Json
+  | .obj fields => Json.mkObj <| fields.toList.filterMap fun (key, value) =>
+      if key == "properties" then match value with
+        | .obj properties => some (key, Json.mkObj (properties.toList.map fun (name, property) => (name, shape property)))
+        | other => some (key, other)
+      else if structural.contains key then some (key, shape value) else none
+  | json => json
+
+def shapeKey (path : String) (excluded : List String) (schema : Json) : GenM String :=
+  return s!"{(← get).version}|{path}|{excluded}|{(shape schema).compress}"
+
+def remember (key name : String) : GenM Unit :=
+  modify fun s => { s with known := (key, s!"{s.scope}.{name}") :: s.known }
 
 def freshName (base : String) : GenM String := do
   let names := (← get).names
@@ -338,35 +364,50 @@ def isStruct (schema : Json) : Bool := str? schema "type" == some "object" && !(
 def withoutProperties (schema : Json) (excluded : List String) : Json :=
   schema.setObjVal! "properties" (Json.mkObj ((properties schema).filter fun (f, _) => !excluded.contains f))
 
-def checks (path : String) (schema : Json) (self : Option (String × CelType)) (variables : Variables := []) :
-    GenM (List String) :=
+def checks (path : String) (schema : Json) (self : Option (String × CelType)) (variables : Variables := [])
+    (transition := false) (old : String := "") : GenM (List String) := do
+  if (← get).history then return []
   (rules schema).filterMapM fun rule => do
     let text := (str? rule "rule").getD ""
-    if (text.splitOn "oldSelf").length > 1 then
-      modify fun s => { s with report.transitions := s.report.transitions + 1 }
-      return none
+    if ((text.splitOn "oldSelf").length > 1) != transition then return none
     let message := (str? rule "message").getD s!"failed rule: {text}"
     let check : Except String String := do
+      if bool? rule "optionalOldSelf" then throw "optionalOldSelf isn't supported yet"
       let some (self, type) := self | throw "the field has a type togepi can't check"
-      let (term, .bool) ← translate (("self", self, type) :: variables) (← Cel.parse text) | throw "the rule isn't a boolean"
+      let bound := ("self", self, type) :: (if transition then [("oldSelf", old, type)] else []) ++ variables
+      let (term, .bool) ← translate bound (← Cel.parse text) | throw "the rule isn't a boolean"
       pure s!"(Cel.check {term} {literal (if path.isEmpty then message else s!"{path}: {message}")})"
     match check with
     | .ok check =>
-      modify fun s => { s with report.checked := s.report.checked + 1 }
+      modify fun s => if transition then { s with report.transitions := s.report.transitions + 1 }
+        else { s with report.checked := s.report.checked + 1 }
       return some check
     | .error reason => skip path text reason; return none
 
-def selfChecks (path : String) (schema : Json) (bound : String) (variables : Variables := []) : GenM (List String) :=
-  checks path schema (variables := variables) <| (celType schema).map fun (type, convert) =>
-    (match convert with
-      | some f => s!"((some {bound}).map {f})"
-      | none => s!"(some {bound})", type)
+def bound (convert : Option String) (term : String) : String :=
+  match convert with
+  | some f => s!"((some {term}).map {f})"
+  | none => s!"(some {term})"
 
-def ruleChecks (path field : String) (schema : Json) (isRequired : Bool) : GenM (List String) := do
+def selfChecks (path : String) (schema : Json) (term : String) (variables : Variables := []) (transition := false)
+    (old : String := "") : GenM (List String) :=
+  let typed := celType schema
+  checks path schema (variables := variables) (transition := transition)
+    (old := ((typed.map fun (_, convert) => bound convert old)).getD "")
+    (typed.map fun (type, convert) => (bound convert term, type))
+
+def ruleChecks (path field : String) (schema : Json) (isRequired : Bool) (transition := false) : GenM (List String) := do
   if isStruct schema then return []
   let access (convert : Option String) := fieldAccess field schema isRequired convert
-  let present := (access none).present "value"
-  let found ← checks path schema ((celType schema).map fun (type, convert) => ((access convert).value "value", type))
+  let typed := celType schema
+  let found ← checks path schema (transition := transition)
+    (old := (typed.map fun (_, convert) => (access convert).value "old").getD "")
+    (typed.map fun (type, convert) => ((access convert).value "value", type))
+  let present := if transition then
+      match (access none).present "old", (access none).present "value" with
+      | "true", "true" => "true"
+      | old, new => s!"{old} && {new}"
+    else (access none).present "value"
   return found.map fun check => if present == "true" then check else s!"(if {present} then {check} else [])"
 
 def violationTerms (path : String) (fields : List (String × Json × FieldType)) (requiredFields : List String) :
@@ -381,14 +422,30 @@ def violationTerms (path : String) (fields : List (String × Json × FieldType))
         else s!"({term}.map fun element => {violations "element"}).getD []"]
   return terms
 
+def transitionTerms (path : String) (fields : List (String × Json × FieldType)) (requiredFields : List String) :
+    GenM (List String) := do
+  let mut terms := []
+  for (field, fieldSchema, type) in fields do
+    let fieldPath := if path.isEmpty then field else s!"{path}.{field}"
+    terms := terms ++ (← ruleChecks fieldPath field fieldSchema (requiredFields.contains field) (transition := true))
+    if let some transitions := type.transitions then
+      let name := identifier field
+      terms := terms ++ [if requiredFields.contains field || type.empty.isSome then transitions s!"old.{name}" s!"value.{name}"
+        else s!"(Cel.paired old.{name} value.{name} fun old value => {transitions "old" "value"})"]
+  return terms
+
 def emit (declaration : String) : GenM Unit := modify fun s => { s with declarations := s.declarations.push declaration }
 
-def enumType (name : String) (schema : Json) (values : List String) : GenM FieldType := do
+def enumType (name : String) (schema : Json) (values : List String) (path : String) : GenM FieldType := do
+  let key ← shapeKey path ["enum"] schema
+  if let some shared := (← get).shared.lookup key then return { type := shared }
   let name ← freshName name
+  remember key name
   let constructors := values.map fun v => s!"  | {identifier v}\n"
   let cases := values.map fun v => s!"    | .{identifier v} => Json.str {literal v}\n"
   let names := values.map fun v => s!"    | .{identifier v} => {literal v}\n"
-  emit s!"{docComment "" (str? schema "description")}inductive {name} where\n{String.join constructors}\ninstance : ToJson {name} where\n  toJson\n{String.join cases}\ninstance : ToString {name} where\n  toString\n{String.join names}"
+  let decoders := values.map fun v => s!"    | .str {literal v} => pure .{identifier v}\n"
+  emit s!"{docComment "" (str? schema "description")}inductive {name} where\n{String.join constructors}\ninstance : ToJson {name} where\n  toJson\n{String.join cases}\ninstance : FromJson {name} where\n  fromJson?\n{String.join decoders}    | _ => .error {literal s!"expected one of {", ".intercalate values}"}\n\ninstance : ToString {name} where\n  toString\n{String.join names}"
   return { type := name }
 
 mutual
@@ -398,7 +455,7 @@ partial def fieldType (owner : String) (field : String) (schema : Json) (path : 
   match str? schema "type" with
   | some "string" =>
     match (schema.getObjValAs? (List String) "enum").toOption with
-    | some values@(_ :: _) => enumType (owner ++ pascal field) schema values
+    | some values@(_ :: _) => enumType (owner ++ pascal field) schema values path
     | _ => return { type := "String" }
   | some "integer" => return { type := "Int" }
   | some "number" => return { type := "JsonNumber" }
@@ -407,10 +464,11 @@ partial def fieldType (owner : String) (field : String) (schema : Json) (path : 
     let items := (obj? schema "items").getD .null
     match keyedField schema nested with
     | some key =>
-      let (element, checked) ← structType (owner ++ pascal field) items [key] path
+      let (element, checked, changing) ← structType (owner ++ pascal field) items [key] path
       return { type := s!"KeyMap {parenthesized element}", render := (s!"{·}.toNamedList {literal key}"), custom := true
-               empty := some "{}"
-               violations := if checked then some (s!"({·}.entries.flatMap fun (_, element) => {element}.violations element)") else none }
+               empty := some "{}", named := some key
+               violations := if checked then some (s!"({·}.entries.flatMap fun (_, element) => {element}.violations element)") else none
+               transitions := if changing then some fun old new => s!"(Cel.matched {old} {new} {element}.transitions)" else none }
     | none =>
       let element ← fieldType owner field items path (nested := true)
       let elementChecks := (← if isStruct items then pure [] else selfChecks path items "element")
@@ -420,29 +478,44 @@ partial def fieldType (owner : String) (field : String) (schema : Json) (path : 
                  some fun v => s!"({v}.flatMap fun element => {" ++ ".intercalate elementChecks})" }
   | some "object" =>
     if !(properties schema).isEmpty then
-      let (name, checked) ← structType (owner ++ pascal field) schema [] path
-      return { type := name, violations := if checked then some (s!"({name}.violations {·})") else none }
+      let (name, checked, changing) ← structType (owner ++ pascal field) schema [] path
+      return { type := name, violations := if checked then some (s!"({name}.violations {·})") else none
+               transitions := if changing then some fun old new => s!"({name}.transitions {old} {new})" else none }
     match obj? schema "additionalProperties" with
     | some values@(.obj _) =>
       let value ← fieldType owner field values path (nested := true)
       let valueChecks := (← if isStruct values then pure [] else selfChecks path values "element")
         ++ (value.violations.map (· "element")).toList
+      let valueTransitions := (← if isStruct values then pure [] else
+          selfChecks path values "element" (transition := true) (old := "previous"))
+        ++ (value.transitions.map (· "previous" "element")).toList
       return { type := s!"KeyMap {parenthesized value.type}", render := (s!"{·}.toJsonWith toJson"), custom := true, empty := some "{}"
                violations := if valueChecks.isEmpty then none else
-                 some fun v => s!"({v}.entries.flatMap fun (_, element) => {" ++ ".intercalate valueChecks})" }
+                 some fun v => s!"({v}.entries.flatMap fun (_, element) => {" ++ ".intercalate valueChecks})"
+               transitions := if valueTransitions.isEmpty then none else
+                 some fun old new => s!"(Cel.matched {old} {new} fun previous element => {" ++ ".intercalate valueTransitions})" }
     | _ => return { type := "Json" }
   | _ => return { type := "Json" }
 
-partial def structType (name : String) (schema : Json) (excluded : List String) (path : String) : GenM (String × Bool) := do
+partial def structType (name : String) (schema : Json) (excluded : List String) (path : String) :
+    GenM (String × Bool × Bool) := do
+  let key ← shapeKey path excluded schema
+  if let some shared := (← get).shared.lookup key then return (shared, false, false)
   let name ← freshName name
+  remember key name
   let fields ← (properties schema).filter (fun (f, _) => !excluded.contains f) |>.mapM fun (field, fieldSchema) => do
     let t ← fieldType name field fieldSchema s!"{path}.{field}"
     return (field, fieldSchema, t)
   emit (structSource name "" (str? schema "description") fields (required schema))
-  let found := (← selfChecks path (withoutProperties schema excluded) "value") ++ (← violationTerms path fields (required schema))
-  if found.isEmpty then return (name, false)
-  emit s!"def {name}.violations (value : {name}) : List String :=\n  {" ++\n    ".intercalate found}\n"
-  return (name, true)
+  let own := withoutProperties schema excluded
+  let found := (← selfChecks path own "value") ++ (← violationTerms path fields (required schema))
+  unless found.isEmpty do
+    emit s!"def {name}.violations (value : {name}) : List String :=\n  {" ++\n    ".intercalate found}\n"
+  let changing := (← selfChecks path own "value" (transition := true) (old := "old"))
+    ++ (← transitionTerms path fields (required schema))
+  unless changing.isEmpty do
+    emit s!"def {name}.transitions (old value : {name}) : List String :=\n  {" ++\n    ".intercalate changing}\n"
+  return (name, !found.isEmpty, !changing.isEmpty)
 
 partial def structSource (name parameter : String) (description : Option String) (fields : List (String × Json × FieldType))
     (requiredFields : List String) : String :=
@@ -456,18 +529,39 @@ partial def structSource (name parameter : String) (description : Option String)
     let value := s!"value.{identifier field}"
     if requiredFields.contains field || t.empty.isSome || !t.custom then s!"({literal field}, {t.render value})"
     else s!"({literal field}, toJson ({value}.map fun value => {t.render "value"}))"
+  let decoders := fields.map fun (field, _, t) =>
+    let decoder := match t.named, requiredFields.contains field, t.empty with
+      | some key, _, _ => s!"Decode.named {literal key} json {literal field}"
+      | none, true, _ => s!"Decode.required json {literal field}"
+      | none, false, some empty => s!"Decode.withDefault json {literal field} {empty}"
+      | none, false, none => s!"Decode.optional json {literal field}"
+    s!"{identifier field} := ← {decoder}"
   let header := if parameter.isEmpty then s!"structure {name} where" else s!"structure {name} {parameter} where"
-  let instanceHeader := if parameter.isEmpty then s!"instance : ToJson {name}" else s!"instance : ToJson ({name} scope)"
-  s!"{docComment "" description}{header}\n{String.join declaration}\n{instanceHeader} where\n  toJson {if renders.isEmpty then "_" else "value"} := compactObject [{", ".intercalate renders}]\n"
+  let typeName := if parameter.isEmpty then name else s!"({name} scope)"
+  let decode := if decoders.isEmpty then "fromJson? _ := pure {}"
+    else s!"fromJson? json := return \{ {", ".intercalate decoders} }"
+  s!"{docComment "" description}{header}\n{String.join declaration}\ninstance : ToJson {typeName} where\n  toJson {if renders.isEmpty then "_" else "value"} := compactObject [{", ".intercalate renders}]\n\ninstance : FromJson {typeName} where\n  {decode}\n"
 
 end
 
-def crdVersion (kind group scope : String) (version : Json) : Except String (String × String × CelReport) := do
+structure Generated where
+  kind : String
+  source : String
+  report : CelReport
+  known : List (String × String)
+
+def crdVersion (moduleName kind group scope : String) (version : Json) (shared : Option (List (String × String))) :
+    Except String (String × String × CelReport × List (String × String)) := do
   let some name := str? version "name" | throw "CRD version without a name"
   let schema := ((obj? version "schema").bind (obj? · "openAPIV3Schema")).getD .null
   let namespaced := scope == "Namespaced"
   let top := (properties schema).filter fun (f, _) => !["apiVersion", "kind", "metadata", "status"].contains f
   let generate : GenM Unit := do
+    let key ← shapeKey "" [] schema
+    if let some shared := (← get).shared.lookup key then
+      emit s!"abbrev {kind} := {shared}\n"
+      return
+    remember key kind
     let fields ← top.mapM fun (field, fieldSchema) => do return (field, fieldSchema, ← fieldType kind field fieldSchema field)
     let parameter := if namespaced then "(scope : Namespace)" else "(scope : Unit)"
     emit (structSource kind parameter (str? schema "description") fields (required schema))
@@ -476,14 +570,22 @@ def crdVersion (kind group scope : String) (version : Json) : Except String (Str
     let found := own ++ (← violationTerms "" fields (required schema))
     unless found.isEmpty do
       emit s!"instance : Validations {kind} := ⟨fun _name value =>\n  {" ++\n    ".intercalate found}⟩\n"
+    let changing := (← selfChecks "" (withoutProperties schema ["apiVersion", "kind", "metadata", "status"]) "value"
+        [("metadata.name", "(some _name)", .string)] (transition := true) (old := "old"))
+      ++ (← transitionTerms "" fields (required schema))
+    unless changing.isEmpty do
+      emit s!"instance : Transitions {kind} := ⟨fun _name json value =>\n  match Decode.like value json with\n  | .ok old =>\n    {" ++\n      ".intercalate changing}\n  | .error message => [s!\"the deployed object doesn't fit this version's types: \{message}\"]⟩\n"
     emit s!"instance : Kind {kind} := ⟨⟨{literal group}, {literal name}, {literal kind}⟩⟩\n"
     let status := ((properties schema).lookup "status").getD .null
-    if ((properties status).lookup "conditions").isSome then
+    if ((properties status).lookup "conditions").isSome && !(← get).history then
       emit s!"instance (priority := low) : Readiness {kind} := ⟨some (.condition \"Ready\")⟩\n"
-  let ((), state) := (generate.run { names := [kind] })
-  return (pascal name, "\n".intercalate state.declarations.toList, state.report)
+  let ((), state) := generate.run
+    { names := [kind], scope := s!"{moduleName}.{pascal name}", version := name, history := shared.isSome
+      shared := shared.getD [] }
+  return (pascal name, "\n".intercalate state.declarations.toList, state.report, state.known)
 
-def crdModule (moduleName : String) (crd : Json) : Except String (String × String × CelReport) := do
+def crdModule (moduleName : String) (crd : Json) (shared : Option (List (String × String)) := none)
+    (imports : List String := []) (versionName : Option String := none) : Except String Generated := do
   let some spec := obj? crd "spec" | throw "CRD without spec"
   let some kind := (obj? spec "names").bind (str? · "kind") | throw "CRD without spec.names.kind"
   let some group := str? spec "group" | throw s!"{kind}: CRD without spec.group"
@@ -491,15 +593,19 @@ def crdModule (moduleName : String) (crd : Json) : Except String (String × Stri
   let some (.arr versions) := obj? spec "versions" | throw s!"{kind}: CRD without versions"
   let served := versions.toList.filter fun v => ((v.getObjValAs? Bool "served").toOption).getD true
   let sections ← served.mapM fun version => do
-    let (namespaceName, body, report) ← crdVersion kind group scope version
+    let (namespaceName, body, report, known) ← crdVersion moduleName kind group scope version shared
     let fullNamespace := s!"{moduleName}.{namespaceName}"
-    return (s!"namespace {fullNamespace}\n\n{body}\nend {fullNamespace}\n",
-      { report with skipped := report.skipped.map (s!"{kind} {namespaceName} {·}") })
-  let header := "import Togepi\nopen Lean (Json ToJson toJson JsonNumber)\nopen Togepi\n\n"
-  let report := sections.foldl (fun (total : CelReport) (_, report) =>
+    let absolute := match versionName with
+      | some named => s!"\nnamespace {moduleName}.«{named}».{namespaceName}\n\nabbrev {kind} := {fullNamespace}.{kind}\n\nend {moduleName}.«{named}».{namespaceName}\n"
+      | none => ""
+    return (s!"namespace {fullNamespace}\n\n{body}\nend {fullNamespace}\n{absolute}",
+      { report with skipped := report.skipped.map (s!"{kind} {namespaceName} {·}") }, known)
+  let header := String.join (("Togepi" :: imports).map (s!"import {·}\n"))
+    ++ "open Lean (Json ToJson toJson FromJson fromJson? JsonNumber)\nopen Togepi\n\n"
+  let report := sections.foldl (fun (total : CelReport) (_, report, _) =>
     { checked := total.checked + report.checked, transitions := total.transitions + report.transitions
       skipped := total.skipped ++ report.skipped }) {}
-  return (kind, header ++ "\n".intercalate (sections.map (·.1)), report)
+  return ⟨kind, header ++ "\n".intercalate (sections.map (·.1)), report, sections.flatMap (·.2.2)⟩
 
 def gvk (object : Json) : Option GVK := do
   let apiVersion ← str? object "apiVersion"

@@ -21,3 +21,5 @@ import Tests.Read
 import Tests.Ado
 import Tests.Registry
 import Tests.PodSecurity
+import Tests.Migration
+import Tests.History

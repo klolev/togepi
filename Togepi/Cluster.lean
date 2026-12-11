@@ -307,8 +307,8 @@ def Kubeconfig.lookup (cluster : Kubeconfig) (objects : List AnyObject) : IO (Li
           | _, _ => document
         { o with json := document }
 
-def targetsOf (objects : List AnyObject) (owner : String) (context : Option String) (prune : Bool) :
-    IO (List Target) := do
+def targetsOf (objects : List AnyObject) (owner : String) (context : Option String) (prune : Bool)
+    (replace : List (Option Kubeconfig × ObjectId) := []) : IO (List Target) := do
   unless validLabelValue owner do
     throw <| .userError s!"{owner} can't be a label value: use at most 63 letters, digits, '-', '_' or '.'"
   let objects := Bundle.ordered objects
@@ -321,6 +321,8 @@ def targetsOf (objects : List AnyObject) (owner : String) (context : Option Stri
     let cluster ← (cluster.getD fallback).materialize
     let members ← cluster.lookup declared
     let plan ← cluster.plan owner members
+    let replaced := (members.filter fun o => replace.contains (o.cluster.map (·.identity), o.id)).map (·.id)
+    let plan := { plan with recreate := plan.recreate ++ replaced.filter (!plan.recreate.contains ·) }
     return { cluster, objects := members, plan := if prune then plan else { plan with prune := [] } }
 
 def Kubeconfig.fetch (cluster : Kubeconfig) (id : ObjectId) : IO (Option Json) := do
@@ -427,8 +429,8 @@ def Manifest.diff (manifest : Manifest) (owner : String) (context : Option Strin
     ++ String.join (resolution.waiting.map (s!"waiting to read {·}\n"))
 
 def applyRound (objects fresh : List AnyObject) (owner : String) (context : Option String) (prune : Bool)
-    (current : IO.Ref (Option Kubeconfig)) : IO Unit := do
-  let targets ← targetsOf objects owner context prune
+    (current : IO.Ref (Option Kubeconfig)) (replace : List (Option Kubeconfig × ObjectId)) : IO Unit := do
+  let targets ← targetsOf objects owner context prune replace
   let named := objects.any (·.cluster.isSome)
   let isFresh (o : AnyObject) := fresh.any (·.key == o.key)
   let last := (fresh.map (·.stage)).foldl max 0
@@ -476,7 +478,8 @@ def applyRound (objects fresh : List AnyObject) (owner : String) (context : Opti
         report target (← target.cluster.await waiting)
   for target in targets do report target (← target.cluster.delete target.plan.prune)
 
-def Manifest.apply (manifest : Manifest) (owner : String) (context : Option String) : IO String := do
+def Manifest.apply (manifest : Manifest) (owner : String) (context : Option String)
+    (replace : List (Option Kubeconfig × ObjectId) := []) : IO String := do
   let current ← IO.mkRef (none : Option Kubeconfig)
   let started ← IO.monoMsNow
   let mut applied : List (Option Kubeconfig × ObjectId) := []
@@ -485,7 +488,7 @@ def Manifest.apply (manifest : Manifest) (owner : String) (context : Option Stri
     let resolution ← manifest.resolve
     let fresh := resolution.objects.filter (!applied.contains ·.key)
     if applied.isEmpty || !fresh.isEmpty || resolution.waiting.isEmpty then
-      applyRound resolution.objects fresh owner context resolution.waiting.isEmpty current
+      applyRound resolution.objects fresh owner context resolution.waiting.isEmpty current (if applied.isEmpty then replace else [])
       applied := resolution.objects.map (·.key)
     if resolution.waiting.isEmpty then break
     if (← IO.monoMsNow) - started > waitLimit then

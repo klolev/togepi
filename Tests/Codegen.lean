@@ -152,6 +152,28 @@ Widget prod/broken: spec.timeout: timeout is at most a minute
 #guard_msgs in
 example : Manifest := .of (namespaced "prod" broken)
 
+def deployed (ns : Namespace) : Object Generated.V1.Widget ns :=
+  { metadata.name := "gear"
+    body.spec := {
+      size := .Small, type := "spur", replicas := some 3, enabled := some true
+      labels := { "color" := "fixed-red", "team" := "home" }, parts := { "tooth" := { count := 12 } } } }
+
+def changed (ns : Namespace) : Object Generated.V1.Widget ns :=
+  { metadata.name := "gear"
+    body.spec := {
+      size := .Small, type := "helical", replicas := some 2, enabled := some true
+      labels := { "color" := "fixed-blue", "team" := "away" }, parts := { "tooth" := { count := 5 }, "cog" := { count := 1 } } } }
+
+def transitions (old new : Object Generated.V1.Widget "prod") : List String := (new : AnyObject).transitions (toJson old)
+
+#guard transitions (deployed "prod") (deployed "prod") == []
+#guard transitions (deployed "prod") (changed "prod") ==
+  ["spec: type is immutable", "spec.labels: fixed label values can't change", "spec.parts: parts can't shrink",
+   "spec.replicas: replicas can only grow"]
+#guard (changed "prod" : AnyObject).transitions (Json.parse r#"{"spec": {"size": "Huge"}}"#).toOption.get! ==
+  ["the deployed object doesn't fit this version's types: spec: size: expected one of Small, Large"]
+#guard ((Decode.like (deployed "prod").body (toJson (deployed "prod"))).toOption.map toJson) == some (toJson (deployed "prod").body)
+
 end Tests.Codegen
 
 namespace Tests.Codegen

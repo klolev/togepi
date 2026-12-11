@@ -12,6 +12,11 @@ class Validations {N : Type} (α : N → Type) where
 
 instance (priority := low) {α : N → Type} : Validations α := ⟨fun _ _ => []⟩
 
+class Transitions {N : Type} (α : N → Type) where
+  violations {ns : N} : String → Lean.Json → α ns → List String
+
+instance (priority := low) {α : N → Type} : Transitions α := ⟨fun _ _ _ => []⟩
+
 namespace Cel
 
 def and : Option Bool → Option Bool → Option Bool
@@ -196,6 +201,16 @@ def qualifiedName (text : String) : Bool :=
 def labelValue (text : String) : Bool := text.isEmpty || qualifiedNamePart text.toList
 
 def check (rule : Option Bool) (message : String) : List String := if rule == some true then [] else [message]
+
+def paired (old new : Option α) (transitions : α → α → List String) : List String :=
+  match old, new with
+  | some old, some new => transitions old new
+  | _, _ => []
+
+def matched (old new : KeyMap α) (transitions : α → α → List String) : List String :=
+  new.entries.flatMap fun (key, value) => match old.entries.lookup key with
+    | some previous => transitions previous value
+    | none => []
 
 end Cel
 end Togepi
