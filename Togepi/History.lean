@@ -120,6 +120,9 @@ def advance (previous : String) (previousDefinitions : Definitions) (entries : L
     | _, _ => a.1 ≥ b.1
   return chain currentDefinitions ((retained.filter (·.1 != current)).mergeSort newer)
 
+def keep (current : Definitions) (entries : List Entry) (versions : List String) : Except String (List Entry) := do
+  return chain current ((← History.versions current entries).filter (versions.contains ·.1))
+
 def read (path : System.FilePath) : IO (List (String × List Entry)) := do
   unless ← path.pathExists do return []
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))

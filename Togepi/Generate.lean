@@ -15,9 +15,9 @@ structure LockEntry where
   artifacts : List Artifact
   image : Option Image
 
-def readLock (path : System.FilePath) : IO (List (String × LockEntry)) := do
-  let [lock] ← IO.ofExcept (Yaml.parse (← IO.FS.readFile path) (plainAsText := true))
-    | throw <| .userError s!"{path} is not a single YAML document"
+def parseLock (text : String) (source : String) : IO (List (String × LockEntry)) := do
+  let [lock] ← IO.ofExcept (Yaml.parse text (plainAsText := true))
+    | throw <| .userError s!"{source} is not a single YAML document"
   let .ok (.obj dependencies) := lock.getObjVal? "dependencies" | return []
   return dependencies.toList.map fun (name, entry) =>
     let text (json : Json) (field : String) := (json.getObjValAs? String field).toOption
@@ -27,6 +27,9 @@ def readLock (path : System.FilePath) : IO (List (String × LockEntry)) := do
     let image := (entry.getObjVal? "image").toOption.bind fun image =>
       return ⟨← text image "repository", ← text image "tag", ← text image "digest"⟩
     (name, ⟨(text entry "version").getD "", artifacts, image⟩)
+
+def readLock (path : System.FilePath) : IO (List (String × LockEntry)) := do
+  parseLock (← IO.FS.readFile path) path.toString
 
 def cachedArtifact (cache : System.FilePath) (artifact : Artifact) : IO System.FilePath := do
   let path := cache / artifact.sha256
@@ -100,6 +103,22 @@ def advanceHistory (dependencies : Dependencies) (previous current : List (Strin
     let newer := definitionsOf (← render cache name d now).objects
     return some (name, ← IO.ofExcept ((History.advance before.version older entries now.version newer).mapError
       (IO.userError s!"{name}: can't rebuild its history: {·}")))
+
+def pruneHistory (dependencies : Dependencies) (lock : List (String × LockEntry)) (used : List (String × String))
+    (history : List (String × List History.Entry)) (cache : System.FilePath) :
+    IO (List (String × List History.Entry) × List (String × String)) := do
+  let mut kept := []
+  let mut removed := []
+  for (name, entries) in history do
+    let keep := entries.filter fun entry => used.contains (name, entry.version)
+    removed := removed ++ (entries.filter fun entry => !used.contains (name, entry.version)).map (name, ·.version)
+    if keep.length == entries.length then kept := kept ++ [(name, entries)]; continue
+    let some d := dependencies.entries.entries.lookup name | continue
+    let some locked := lock.lookup name | continue
+    let current := definitionsOf (← render cache name d locked).objects
+    kept := kept ++ [(name, ← IO.ofExcept ((History.keep current entries (keep.map (·.version))).mapError
+      (IO.userError s!"{name}: can't rebuild its history: {·}")))]
+  return (kept, removed)
 
 def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (cache output : System.FilePath)
     (history : List (String × List History.Entry) := []) : IO (List String) := do

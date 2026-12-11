@@ -5,7 +5,7 @@ import Togepi.Deployed
 open Lean Togepi
 
 def usage : String :=
-  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest>          compare a Manifest with its deployed commit (or --against <revision>)\n  togepi diff <manifest>          show what apply would change in the current kubeconfig context\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply take --context <name> to pick a kubeconfig context for manifests without kubeconfig blocks"
+  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies>     drop kept CRD versions that no deployed commit uses\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest>          compare a Manifest with its deployed commit (or --against <revision>)\n  togepi diff <manifest>          show what apply would change in the current kubeconfig context\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply take --context <name> to pick a kubeconfig context for manifests without kubeconfig blocks"
 
 def libraryName (project : String) : String :=
   String.join <| (project.splitOn "-").map fun part => part.capitalize
@@ -131,6 +131,25 @@ unsafe def update (name : String) : IO UInt32 := reporting do
     (← advanceHistory dependencies previous (← readLock "togepi.lock") (← History.read historyFile) cache)
   generateVendor dependencies
 
+unsafe def prune (name : String) : IO UInt32 := reporting do
+  let dependencies ← load Dependencies ``Dependencies name.toName
+  let some repository ← Repository.current
+    | throw <| .userError "this project isn't committed to git, so togepi can't tell which versions are deployed"
+  fetchDeployed
+  let commits := ((← git #["for-each-ref", "--format=%(objectname)", "refs/togepi/deployed"]).splitOn "\n").filter (!·.isEmpty)
+  if commits.isEmpty then
+    throw <| .userError "nothing is recorded as deployed, so pruning would remove every kept version; apply first"
+  let used ← commits.mapM fun commit => do
+    let some text ← gitOutput #["show", s!"{commit}:{repository.project}togepi.lock"] | return []
+    return (← parseLock text s!"togepi.lock at {commit.take 12}").map fun (dependency, entry) => (dependency, entry.version)
+  let (kept, removed) ← pruneHistory dependencies (← readLock "togepi.lock") used.flatten (← History.read historyFile) cache
+  if removed.isEmpty then
+    IO.println "every kept version is still deployed"
+    return
+  History.write historyFile kept
+  for (dependency, version) in removed do IO.println s!"removed {dependency} {version}"
+  generateVendor dependencies
+
 unsafe def regenerate (name : String) : IO UInt32 := reporting do
   generateVendor (← load Dependencies ``Dependencies name.toName)
 
@@ -146,6 +165,7 @@ unsafe def main : List String → IO UInt32
   | ["init", project] => initProject project
   | ["update", name] => update name
   | ["generate", name] => regenerate name
+  | ["prune", name] => prune name
   | ["export", name] => exportManifest name
   | ["export", name, "--json"] => exportJson name
   | ["plan", name] => planManifest name none none

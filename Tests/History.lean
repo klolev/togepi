@@ -33,6 +33,14 @@ def downgraded : Except String (List (String × History.Definitions)) := do
 
 #guard (downgraded.toOption.map (·.map (·.1))) == some ["1.21.3"]
 
+def pruned : Except String (List (String × History.Definitions)) := do
+  let first ← History.advance "1.19.0" (definitions 19) [] "1.20.11" (definitions 20)
+  let second ← History.advance "1.20.11" (definitions 20) first "1.21.4" (definitions 214)
+  History.versions (definitions 214) (← History.keep (definitions 214) second ["1.19.0"])
+
+#guard (pruned.toOption.map (·.map fun (version, definitions) => (version, (definitions.map (·.2.compress))))) ==
+  some [("1.19.0", ["{\"size\":19}"])]
+
 def migrate (old : Generated.«1.0.0».V1.Widget ns) : Generated.V1.Widget ns :=
   { spec := { old.spec with timeout := old.spec.legacy } }
 

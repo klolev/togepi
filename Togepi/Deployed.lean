@@ -159,7 +159,28 @@ def Kubeconfig.record (cluster : Kubeconfig) (owner : String) (commit : Option S
     , ("data", Json.mkObj [("manifest", toJson owner), ("commit", toJson (commit.getD ""))]) ]
   discard <| (← cluster.materialize).run ("apply" :: serverSideArgs).toArray (Json.toYamlDocuments [record])
 
+def remote : IO (Option String) := do
+  if let some upstream ← gitOutput #["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"] then
+    if let some name := (upstream.splitOn "/").head? then return some name
+  match ((← gitOutput #["remote"]).getD "").splitOn "\n" |>.filter (!·.isEmpty) with
+  | [only] => return some only
+  | _ => return none
+
+def fetchDeployed : IO Unit := do
+  let some remote ← remote | return
+  discard <| gitOutput #["fetch", "--quiet", remote, "+refs/togepi/*:refs/togepi/*"]
+
+def publishDeployed (owner : String) (commit : Option String) : IO Unit := do
+  let some remote ← remote | return
+  let ref := deployedRef owner
+  let refspec := match commit with
+    | some _ => s!"+{ref}:{ref}"
+    | none => s!":{ref}"
+  if (← gitOutput #["push", "--quiet", remote, refspec]).isNone then
+    IO.eprintln s!"togepi: warning: couldn't push {ref} to {remote}; other clones won't see this deploy"
+
 def deployedCommit (owner : String) (clusters : List Kubeconfig) : IO (Option String) := do
+  fetchDeployed
   if let some commit ← gitOutput #["rev-parse", "--verify", "--quiet", deployedRef owner] then return some commit
   for cluster in clusters do
     if let some commit ← cluster.recordedCommit owner then return some commit
@@ -256,6 +277,7 @@ def Manifest.deploy (manifest : Manifest) (owner : String) (context : Option Str
   | none =>
     discard <| gitOutput #["update-ref", "-d", deployedRef owner]
     IO.println "the working tree has uncommitted changes, so no deployed commit was recorded"
+  publishDeployed owner commit
   return output
 
 end Togepi
