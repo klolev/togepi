@@ -2,6 +2,8 @@ module
 
 public import Togepi.Cluster
 public import Togepi.Migration
+public import Togepi.Core.Decode
+public import Togepi.History
 
 @[expose] public section
 
@@ -18,7 +20,8 @@ def Kubeconfig.ofJson (json : Json) : Kubeconfig :=
 
 def Manifest.exported (manifest : Manifest) : Json :=
   .arr <| manifest.ordered.toArray.map fun o => Json.mkObj
-    [("cluster", (o.cluster.map (·.identityJson)).getD .null), ("object", o.json), ("persistent", o.persistent)]
+    [("cluster", (o.cluster.map (·.identityJson)).getD .null), ("object", o.json), ("persistent", o.persistent),
+     ("version", Lean.toJson o.origin)]
 
 namespace Migration
 
@@ -46,12 +49,72 @@ def stateOf (exported : Json) : Except String State := do
       let cluster := match item.getObjValD "cluster" with
         | .null => none
         | json => some (Kubeconfig.ofJson json)
-      withClaims { cluster, id, json := object, persistent := item.getObjValD "persistent" == Json.bool true }
+      withClaims { cluster, id, json := object, persistent := item.getObjValD "persistent" == Json.bool true
+                   origin := (item.getObjValAs? String "version").toOption }
 
 def stateOfObjects (objects : List AnyObject) : State :=
   objects.flatMap fun o => withClaims
     { cluster := o.cluster.map (·.identity), id := o.id, json := o.json, persistent := o.persistent
-      transitions := o.transitions }
+      transitions := o.transitions, prune := o.prune, origin := o.origin }
+
+def body (object : Json) : Json :=
+  match object with
+  | .obj fields => .obj (["apiVersion", "kind", "metadata", "status"].foldl (fun fields name => fields.erase name) fields)
+  | other => other
+
+def withBody (object body : Json) : Json :=
+  ["apiVersion", "kind", "metadata"].foldl (init := body) fun result field => match object.getObjVal? field with
+    | .ok value => result.setObjVal! field value
+    | .error _ => result
+
+def fieldPath (pointer : String) : String :=
+  ".".intercalate (((pointer.splitOn "/").drop 1).map History.unescape)
+
+def webhookConverted (desired : State) (gvk : GVK) : Bool :=
+  desired.any fun entry => entry.id.isCustomResourceDefinition && Entry.defines entry.json gvk &&
+    ((entry.json.getObjValD "spec").getObjValD "conversion").getObjValD "strategy" == Json.str "Webhook"
+
+structure Prepared where
+  deployed : State
+  problems : List String := []
+  notes : List String := []
+  dropped : List ObjectId := []
+
+def prepare (retained : List Retained) (acknowledged : List ObjectId) (deployed desired : State) : Prepared :=
+  deployed.foldl (init := { deployed := [] }) fun prepared previous =>
+    let keep (entry : Entry) (notes problems : List String := []) (dropped : List ObjectId := []) : Prepared :=
+      { prepared with deployed := prepared.deployed ++ [entry], notes := prepared.notes ++ notes
+                      problems := prepared.problems ++ problems, dropped := prepared.dropped ++ dropped }
+    match desired.lookup previous.key with
+    | none => keep previous
+    | some entry => match entry.prune with
+      | none => keep previous
+      | some prune =>
+        if previous.id.gvk.version != entry.id.gvk.version && webhookConverted desired entry.id.gvk then
+          keep { previous with converted := true }
+            [s!"{entry.id} is converted from {previous.id.gvk.apiVersion} by a webhook, so its transition rules and dropped fields aren't checked"]
+        else
+        let normalized : Except String (Json × List String) := match previous.origin, entry.origin with
+          | some deployedVersion, some current =>
+            if deployedVersion == current then pure (body previous.json, []) else
+            match retained.find? fun r => r.gvk == previous.id.gvk && r.version == deployedVersion with
+            | some types => do pure (← types.normalize (body previous.json), [])
+            | none => pure (body previous.json,
+                [s!"{entry.id} was deployed with {deployedVersion}, whose types aren't kept, so it's read with the current types"])
+          | _, _ => pure (body previous.json, [])
+        match normalized with
+        | .error message => keep previous [] [s!"{entry.id} doesn't fit the types it was deployed with: {message}"]
+        | .ok (normalized, notes) => match prune normalized with
+          | .error message => keep previous notes [s!"{entry.id} as deployed doesn't fit the current types: {message}"]
+          | .ok pruned =>
+            let lost := ((History.diff normalized pruned).filter (·.getObjValD "op" == Json.str "remove")).filterMap
+              fun operation => (operation.getObjValAs? String "path").toOption.map fieldPath
+            let read := { previous with json := withBody previous.json pruned }
+            if lost.isEmpty then keep read notes
+            else if acknowledged.any (·.sameObject entry.id) then keep read notes [] [entry.id]
+            else keep read notes [s!"{entry.id}: {", ".intercalate lost} {if lost.length == 1 then "is" else "are"} set as deployed \
+              but the current types have no place for {if lost.length == 1 then "it" else "them"}, so applying drops \
+              {if lost.length == 1 then "it" else "them"}"]
 
 end Migration
 
@@ -141,18 +204,21 @@ def changedClaims (deployed manifest : Migration.State) (key : Migration.Key) : 
       (entry.json.getObjValD "spec").getObjValD "volumeClaimTemplates"
     templates deployed != templates manifest
 
-def Manifest.planAgainst (manifest : Manifest) (commit owner : String) (repository : Repository) : IO Planned := do
+def Manifest.planAgainst (manifest : Manifest) (commit owner : String) (repository : Repository)
+    (retained : List Retained) : IO Planned := do
   let deployed ← IO.ofExcept (Migration.stateOf (← exportedAt repository commit owner))
   let desired := Migration.stateOfObjects manifest.ordered
+  let prepared := Migration.prepare retained manifest.acknowledged deployed desired
+  let deployed := prepared.deployed
   match Migration.generate { acknowledged := manifest.acknowledged } deployed desired with
-  | .error problems => return ⟨commit, [], [], [], problems⟩
+  | .error problems => return ⟨commit, [], [], prepared.notes, prepared.problems ++ problems⟩
   | .ok plan =>
     let removed := plan.removed.flatMap fun key => (deployed.cascade key).map (·.id)
-    let unused := manifest.acknowledged.filter (!removed.contains ·)
+    let unused := manifest.acknowledged.filter fun id => !(removed ++ prepared.dropped).any (·.sameObject id)
     let claims := (plan.replaced.filter (changedClaims deployed desired)).map fun key =>
       s!"{key.2} keeps its existing claims, which don't pick up the new volumeClaimTemplates: resize them separately"
-    return ⟨commit, plan.describe, plan.replaced,
-      claims ++ unused.map (s!"{·} is acknowledged but nothing deletes it: remove the acknowledgement"), []⟩
+    return ⟨commit, plan.describe, plan.replaced, prepared.notes ++ claims
+      ++ unused.map (s!"{·} is acknowledged but nothing deletes it: remove the acknowledgement"), prepared.problems⟩
 
 def Planned.report (planned : Planned) : String :=
   s!"compared with {planned.commit.take 12}, as deployed\n" ++ String.join (planned.steps.map (s!"{·}\n"))
@@ -163,19 +229,20 @@ def Manifest.clusters (manifest : Manifest) (context : Option String) : List Kub
   | [] => [{ context }]
   | clusters => clusters
 
-def Manifest.plan (manifest : Manifest) (owner : String) (context : Option String) (against : Option String) :
-    IO (Option Planned) := do
+def Manifest.plan (manifest : Manifest) (owner : String) (context : Option String) (against : Option String)
+    (retained : List Retained := []) : IO (Option Planned) := do
   let some repository ← Repository.current
     | throw <| .userError "this project isn't committed to git, so there is no deployed commit to compare with"
   let commit ← match against with
     | some revision => some <$> git #["rev-parse", "--verify", revision]
     | none => deployedCommit owner (manifest.clusters context)
   let some commit := commit | return none
-  some <$> manifest.planAgainst commit owner repository
+  some <$> manifest.planAgainst commit owner repository retained
 
-def Manifest.deploy (manifest : Manifest) (owner : String) (context : Option String) : IO String := do
+def Manifest.deploy (manifest : Manifest) (owner : String) (context : Option String) (retained : List Retained := []) :
+    IO String := do
   let some repository ← Repository.current | manifest.apply owner context
-  let planned ← manifest.plan owner context none
+  let planned ← manifest.plan owner context none retained
   match planned with
   | none => IO.println "no deployed commit is recorded, so immutable fields aren't checked before applying"
   | some planned =>

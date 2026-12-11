@@ -19,8 +19,13 @@ structure Entry where
   owner : Option ObjectId := none
   managed : Bool := true
   transitions : Json → List String := fun _ => []
+  prune : Option (Json → Except String Json) := none
+  origin : Option String := none
+  converted : Bool := false
 
-def Entry.key (entry : Entry) : Key := (entry.cluster, entry.id)
+def _root_.Togepi.ObjectId.unversioned (id : ObjectId) : ObjectId := { id with gvk := { id.gvk with version := "" } }
+
+def Entry.key (entry : Entry) : Key := (entry.cluster, entry.id.unversioned)
 
 def Entry.defines (definition : Json) (gvk : GVK) : Bool :=
   let spec := definition.getObjValD "spec"
@@ -34,7 +39,8 @@ def Entry.owns (owner entry : Entry) : Bool :=
 abbrev State := List Entry
 
 def Entry.changes (previous entry : Entry) : List String :=
-  (Immutable.changes entry.id previous.json entry.json).map (s!"{·} can't change") ++ entry.transitions previous.json
+  (Immutable.changes entry.id previous.json entry.json).map (s!"{·} can't change")
+    ++ if previous.converted then [] else entry.transitions previous.json
 
 structure Policy where
   acknowledged : List ObjectId := []

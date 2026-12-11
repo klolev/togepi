@@ -59,18 +59,30 @@ unsafe def definingModule (decl : Name) (modules : Array (Name × System.FilePat
     if found then return some module
   return none
 
-unsafe def load (α : Type) (typeName : Name) (decl : Name) : IO α := do
+unsafe def environment (decl : Name) (vendor : Bool := false) : IO Environment := do
   initSearchPath (← findSysroot)
   let modules ← projectModules
   if modules.isEmpty then throw <| .userError "no built modules in this project; run `lake build` first"
   let some module ← definingModule decl modules
     | throw <| .userError s!"{decl} not found in this project's built modules; run `lake build` first"
   enableInitializersExecution
-  let env ← importModules #[{ module }] {} (loadExts := true)
-  let some info := env.find? decl | throw <| .userError s!"{decl} not found in {module}"
-  unless info.type == .const typeName [] do
-    throw <| .userError s!"{decl} is a {info.type}, not a {typeName.getString!}"
+  let extra : Array Import := if vendor && modules.any (·.1 == `Vendor) then #[{ module := `Vendor }] else #[]
+  importModules ((#[{ module }] : Array Import) ++ extra) {} (loadExts := true)
+
+unsafe def evaluate (env : Environment) (α : Type) (typeName : Expr) (decl : Name) : IO α := do
+  let some info := env.find? decl | throw <| .userError s!"{decl} not found"
+  unless info.type == typeName do
+    throw <| .userError s!"{decl} is a {info.type}, not a {typeName}"
   IO.ofExcept <| env.evalConst α {} decl
+
+unsafe def load (α : Type) (typeName : Name) (decl : Name) : IO α := do
+  evaluate (← environment decl) α (.const typeName []) decl
+
+unsafe def loadWithRetained (decl : Name) : IO (Manifest × List Retained) := do
+  let env ← environment decl (vendor := true)
+  let manifest ← evaluate env Manifest (.const ``Manifest []) decl
+  if (env.find? `Vendor.retained).isNone then return (manifest, [])
+  return (manifest, ← evaluate env (List Retained) (mkApp (.const ``List [0]) (.const ``Retained [])) `Vendor.retained)
 
 unsafe def reporting (action : IO Unit) : IO UInt32 := do
   try
@@ -89,7 +101,8 @@ unsafe def exportJson (name : String) : IO UInt32 := reporting do
 unsafe def planManifest (name : String) (context against : Option String) : IO UInt32 := do
   let mut refused := false
   try
-    match ← (← load Manifest ``Manifest name.toName).plan name context against with
+    let (manifest, retained) ← loadWithRetained name.toName
+    match ← manifest.plan name context against retained with
     | none => throw <| .userError "no deployed commit is recorded and no --against revision was given"
     | some planned =>
       IO.print planned.report
@@ -125,6 +138,10 @@ unsafe def reconcile (action : Manifest → String → Option String → IO Stri
     (context : Option String := none) : IO UInt32 := reporting do
   IO.print (← action (← load Manifest ``Manifest name.toName) name context)
 
+unsafe def deploy (name : String) (context : Option String) : IO UInt32 := reporting do
+  let (manifest, retained) ← loadWithRetained name.toName
+  IO.print (← manifest.deploy name context retained)
+
 unsafe def main : List String → IO UInt32
   | ["init", project] => initProject project
   | ["update", name] => update name
@@ -136,6 +153,6 @@ unsafe def main : List String → IO UInt32
   | ["plan", name, "--context", context] => planManifest name context none
   | ["diff", name] => reconcile Manifest.diff name
   | ["diff", name, "--context", context] => reconcile Manifest.diff name context
-  | ["apply", name] => reconcile Manifest.deploy name
-  | ["apply", name, "--context", context] => reconcile Manifest.deploy name context
+  | ["apply", name] => deploy name none
+  | ["apply", name, "--context", context] => deploy name context
   | _ => do IO.eprintln usage; return 1

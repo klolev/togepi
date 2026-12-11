@@ -321,7 +321,8 @@ def targetsOf (objects : List AnyObject) (owner : String) (context : Option Stri
     let cluster ← (cluster.getD fallback).materialize
     let members ← cluster.lookup declared
     let plan ← cluster.plan owner members
-    let replaced := (members.filter fun o => replace.contains (o.cluster.map (·.identity), o.id)).map (·.id)
+    let replaced := (members.filter fun o =>
+      replace.any fun (cluster, id) => cluster == o.cluster.map (·.identity) && id.sameObject o.id).map (·.id)
     let plan := { plan with recreate := plan.recreate ++ replaced.filter (!plan.recreate.contains ·) }
     return { cluster, objects := members, plan := if prune then plan else { plan with prune := [] } }
 

@@ -106,6 +106,7 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
   if ← output.pathExists then IO.FS.removeDirAll output
   IO.FS.createDirAll output
   let mut modules := #[]
+  let mut histories : List String := []
   for (name, d) in dependencies.entries.entries do
     let some locked := lock.lookup name | throw <| .userError s!"{name} is not in togepi.lock; run togepi update"
     let moduleName := s!"Vendor.{Codegen.pascal name}"
@@ -133,9 +134,20 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
         current := (definition, s!"{moduleName}.{generated.kind}", generated.known) :: current
     let retained ← IO.ofExcept ((History.versions (definitionsOf objects) ((history.lookup name).getD [])).mapError
       (IO.userError s!"{name}: can't rebuild its history: {·}"))
+    let mut retainedTypes := []
+    let mut historyModules := []
     for (version, definitions) in retained do
       let folder := historyDirectory version
       for (definition, crd) in definitions do
+        let spec := crd.getObjValD "spec"
+        let group := (spec.getObjValAs? String "group").toOption.getD ""
+        let kind := ((spec.getObjValD "names").getObjValAs? String "kind").toOption.getD ""
+        if let .arr versions := spec.getObjValD "versions" then
+          for served in versions.toList do
+            if served.getObjValD "served" == false then continue
+            let some api := (served.getObjValAs? String "name").toOption | continue
+            retainedTypes := retainedTypes ++
+              [(⟨group, api, kind⟩, version, s!"{moduleName}.«{version}».{Codegen.pascal api}.{kind}")]
         let (imports, shared) := match current.lookup definition with
           | some (module, known) => ([module], known)
           | none => ([], [])
@@ -144,6 +156,11 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
         IO.FS.createDirAll (directory / "History" / folder)
         IO.FS.writeFile (directory / "History" / folder / s!"{generated.kind}.lean") generated.source
         modules := modules.push s!"{moduleName}.History.{folder}.{generated.kind}"
+        historyModules := historyModules ++ [s!"{moduleName}.History.{folder}.{generated.kind}"]
+    unless retainedTypes.isEmpty do
+      IO.FS.writeFile (directory / "History.lean") (Codegen.retainedModule s!"{moduleName}.History" historyModules retainedTypes)
+      modules := modules.push s!"{moduleName}.History"
+      histories := histories ++ [s!"{moduleName}.History.retained"]
     if report.checked + report.transitions + report.skipped.length > 0 then
       IO.println s!"{name}: {report.checked} CEL rules checked at compile time, {report.transitions} checked against the deployed object, {report.skipped.length} not checked"
       for skipped in report.skipped do IO.println s!"  {skipped}"
@@ -155,7 +172,9 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
       let source ← IO.ofExcept ((Codegen.bundleModule moduleName text objects d.substituteVars locked.version).mapError (s!"{name}: {·}"))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
       modules := modules.push moduleName
-  IO.FS.writeFile (output.withExtension "lean") (String.join (modules.toList.map (s!"import {·}\n")))
+  let retained := if histories.isEmpty then "[]" else " ++ ".intercalate histories
+  IO.FS.writeFile (output.withExtension "lean") (String.join (("Togepi" :: modules.toList).map (s!"import {·}\n"))
+    ++ s!"\ndef Vendor.retained : List Togepi.Retained := {retained}\n")
   return modules.toList
 
 end Togepi

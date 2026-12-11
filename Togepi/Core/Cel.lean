@@ -14,8 +14,14 @@ instance (priority := low) {α : N → Type} : Validations α := ⟨fun _ _ => [
 
 class Transitions {N : Type} (α : N → Type) where
   violations {ns : N} : String → Lean.Json → α ns → List String
+  prune : Option (Lean.Json → Except String Lean.Json) := none
 
-instance (priority := low) {α : N → Type} : Transitions α := ⟨fun _ _ _ => []⟩
+instance (priority := low) {α : N → Type} : Transitions α := ⟨fun _ _ _ => [], none⟩
+
+class Origin {N : Type} (α : N → Type) where
+  version : Option String
+
+instance (priority := low) {α : N → Type} : Origin α := ⟨none⟩
 
 namespace Cel
 

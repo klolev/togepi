@@ -124,16 +124,19 @@ structure AnyObject where
   problems : List String := []
   persistent : Bool := false
   transitions : Json → List String := fun _ => []
+  prune : Option (Json → Except String Json) := none
+  origin : Option String := none
 
 def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|> o.id.readiness?
 
 
 instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α]
-    [Validations α] [Transitions α] [Persistent α] : CoeOut (Object (N := N) α ns l a) AnyObject :=
+    [Validations α] [Transitions α] [Origin α] [Persistent α] : CoeOut (Object (N := N) α ns l a) AnyObject :=
   ⟨fun o =>
     { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body
       recreateOnChange := o.metadata.recreateOnChange, readiness := Readiness.readiness α
       persistent := Persistent.persistent α, transitions := (Transitions.violations o.metadata.name · o.body)
+      prune := Transitions.prune α, origin := Origin.version α
       podSecurity := PodSecurityChecks.violations o.body, problems := (Validations.violations o.metadata.name o.body).map (s!"{o.id}: {·}") }⟩
 
 def AnyObject.key (o : AnyObject) : Option Kubeconfig × ObjectId := (o.cluster, o.id)

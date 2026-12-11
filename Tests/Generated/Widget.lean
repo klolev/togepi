@@ -100,11 +100,15 @@ instance : Validations Widget := ⟨fun _name value =>
     (Cel.check (Cel.map2 (fun first second => decide (first <= second)) ((some _name).map fun value => (value.length : Int)) (some (12 : Int))) "widget names are at most 12 characters") ++
     (WidgetSpec.violations value.spec)⟩
 
-instance : Transitions Widget := ⟨fun _name json value =>
-  match Decode.like value json with
-  | .ok old =>
-    (WidgetSpec.transitions old.spec value.spec)
-  | .error message => [s!"the deployed object doesn't fit this version's types: {message}"]⟩
+instance : Transitions Widget where
+  violations _name json value :=
+    match Decode.like value json with
+    | .ok old =>
+      (WidgetSpec.transitions old.spec value.spec)
+    | .error message => [s!"the deployed object doesn't fit this version's types: {message}"]
+  prune := some fun json => toJson <$> (fromJson? json : Except String (Widget default))
+
+instance : Origin Widget := ⟨some "2.0.0"⟩
 
 instance : Kind Widget := ⟨⟨"example.com", "v1", "Widget"⟩⟩
 
@@ -137,6 +141,12 @@ instance : ToJson (Widget scope) where
 
 instance : FromJson (Widget scope) where
   fromJson? json := return { spec := ← Decode.optional json "spec" }
+
+instance : Transitions Widget where
+  violations _ _ _ := []
+  prune := some fun json => toJson <$> (fromJson? json : Except String (Widget default))
+
+instance : Origin Widget := ⟨some "2.0.0"⟩
 
 instance : Kind Widget := ⟨⟨"example.com", "v2beta1", "Widget"⟩⟩
 

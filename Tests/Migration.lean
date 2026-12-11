@@ -1,5 +1,6 @@
 import Togepi.Deployed
 import Tests.Codegen
+import Tests.Generated.WidgetRetained
 open Lean Togepi Togepi.Migration
 
 namespace Tests.Migration
@@ -59,5 +60,28 @@ def typedPlan (deployed desired : List AnyObject) : List String :=
 #guard typedPlan [Codegen.deployed "prod"] [Codegen.changed "prod"] ==
   ["replace Widget prod/gear: spec: type is immutable; spec.labels: fixed label values can't change; \
     spec.parts: parts can't shrink; spec.replicas: replicas can only grow"]
+
+def deployedWidget (apiVersion version : String) (spec : String) : State :=
+  (stateOf (parse s!"[\{\"cluster\": null, \"version\": \"{version}\", \"object\": \{\"apiVersion\": \"{apiVersion}\", \"kind\": \"Widget\", \"metadata\": \{\"name\": \"gear\", \"namespace\": \"prod\"}, \"spec\": {spec}}}]")).toOption.getD []
+
+def prepared (deployed : State) (acknowledged : List ObjectId := []) (desired : List AnyObject := [Codegen.deployed "prod"]) :
+    List String × List String :=
+  let result := prepare Generated.WidgetRetained.retained acknowledged deployed (stateOfObjects desired)
+  (result.problems, result.notes)
+
+#guard prepared (deployedWidget "example.com/v1" "1.0.0" r#"{"size": "Small", "legacy": "30s", "type": "spur"}"#) ==
+  (["Widget prod/gear: spec.legacy is set as deployed but the current types have no place for it, so applying drops it"], [])
+#guard prepared (deployedWidget "example.com/v1" "1.0.0" r#"{"size": "Small", "legacy": "30s"}"#)
+    [(Codegen.deployed "prod" : AnyObject).id] == ([], [])
+#guard prepared (deployedWidget "example.com/v1" "2.0.0" r#"{"size": "Small", "legacy": "30s"}"#) ==
+  (["Widget prod/gear: spec.legacy is set as deployed but the current types have no place for it, so applying drops it"], [])
+#guard prepared (deployedWidget "example.com/v1" "0.9.0" r#"{"size": "Small"}"#) ==
+  ([], ["Widget prod/gear was deployed with 0.9.0, whose types aren't kept, so it's read with the current types"])
+#guard prepared (deployedWidget "example.com/v1" "1.0.0" r#"{"size": "Huge"}"#) ==
+  (["Widget prod/gear doesn't fit the types it was deployed with: spec: size: expected one of Small, Large"], [])
+
+#guard typedPlan [] [] == []
+#guard (Migration.generate {} (deployedWidget "example.com/v2beta1" "2.0.0" r#"{"size": "Small", "type": "spur"}"#)
+    (stateOfObjects [Codegen.deployed "prod"])).toOption.map (·.describe) == some ["update Widget prod/gear"]
 
 end Tests.Migration

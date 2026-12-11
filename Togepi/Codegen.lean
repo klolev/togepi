@@ -550,7 +550,8 @@ structure Generated where
   report : CelReport
   known : List (String × String)
 
-def crdVersion (moduleName kind group scope : String) (version : Json) (shared : Option (List (String × String))) :
+def crdVersion (moduleName kind group scope : String) (version : Json) (shared : Option (List (String × String)))
+    (origin : Option String) :
     Except String (String × String × CelReport × List (String × String)) := do
   let some name := str? version "name" | throw "CRD version without a name"
   let schema := ((obj? version "schema").bind (obj? · "openAPIV3Schema")).getD .null
@@ -573,8 +574,11 @@ def crdVersion (moduleName kind group scope : String) (version : Json) (shared :
     let changing := (← selfChecks "" (withoutProperties schema ["apiVersion", "kind", "metadata", "status"]) "value"
         [("metadata.name", "(some _name)", .string)] (transition := true) (old := "old"))
       ++ (← transitionTerms "" fields (required schema))
-    unless changing.isEmpty do
-      emit s!"instance : Transitions {kind} := ⟨fun _name json value =>\n  match Decode.like value json with\n  | .ok old =>\n    {" ++\n      ".intercalate changing}\n  | .error message => [s!\"the deployed object doesn't fit this version's types: \{message}\"]⟩\n"
+    unless (← get).history do
+      let violations := if changing.isEmpty then "violations _ _ _ := []" else
+        s!"violations _name json value :=\n    match Decode.like value json with\n    | .ok old =>\n      {" ++\n        ".intercalate changing}\n    | .error message => [s!\"the deployed object doesn't fit this version's types: \{message}\"]"
+      emit s!"instance : Transitions {kind} where\n  {violations}\n  prune := some fun json => toJson <$> (fromJson? json : Except String ({kind} default))\n"
+    if let some origin := origin then emit s!"instance : Origin {kind} := ⟨some {literal origin}⟩\n"
     emit s!"instance : Kind {kind} := ⟨⟨{literal group}, {literal name}, {literal kind}⟩⟩\n"
     let status := ((properties schema).lookup "status").getD .null
     if ((properties status).lookup "conditions").isSome && !(← get).history then
@@ -593,7 +597,7 @@ def crdModule (moduleName : String) (crd : Json) (shared : Option (List (String 
   let some (.arr versions) := obj? spec "versions" | throw s!"{kind}: CRD without versions"
   let served := versions.toList.filter fun v => ((v.getObjValAs? Bool "served").toOption).getD true
   let sections ← served.mapM fun version => do
-    let (namespaceName, body, report, known) ← crdVersion moduleName kind group scope version shared
+    let (namespaceName, body, report, known) ← crdVersion moduleName kind group scope version shared versionName
     let fullNamespace := s!"{moduleName}.{namespaceName}"
     let absolute := match versionName with
       | some named => s!"\nnamespace {moduleName}.«{named}».{namespaceName}\n\nabbrev {kind} := {fullNamespace}.{kind}\n\nend {moduleName}.«{named}».{namespaceName}\n"
@@ -606,6 +610,11 @@ def crdModule (moduleName : String) (crd : Json) (shared : Option (List (String 
     { checked := total.checked + report.checked, transitions := total.transitions + report.transitions
       skipped := total.skipped ++ report.skipped }) {}
   return ⟨kind, header ++ "\n".intercalate (sections.map (·.1)), report, sections.flatMap (·.2.2)⟩
+
+def retainedModule (moduleName : String) (imports : List String) (entries : List (GVK × String × String)) : String :=
+  let items := entries.map fun (⟨group, version, kind⟩, origin, type) =>
+    s!"  ⟨⟨{literal group}, {literal version}, {literal kind}⟩, {literal origin}, fun json => toJson <$> (fromJson? json : Except String ({type} default))⟩"
+  String.join (("Togepi" :: imports).map (s!"import {·}\n")) ++ s!"open Lean (toJson fromJson?)\nopen Togepi\n\nnamespace {moduleName}\n\ndef retained : List Retained := [\n{",\n".intercalate items}]\n\nend {moduleName}\n"
 
 def gvk (object : Json) : Option GVK := do
   let apiVersion ← str? object "apiVersion"
