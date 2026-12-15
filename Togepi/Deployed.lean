@@ -4,6 +4,7 @@ public import Togepi.Cluster
 public import Togepi.Migration
 public import Togepi.Core.Decode
 public import Togepi.History
+public import Togepi.Resolve
 
 @[expose] public section
 
@@ -244,14 +245,25 @@ def exportedAt (repository : Repository) (commit owner : String) : IO Json := do
   let exported := project / ".lake" / "togepi" / s!"{owner}.json"
   if ← exported.pathExists then
     if let .ok json := Json.parse (← IO.FS.readFile exported) then return json
+  let copy (path : System.FilePath) := do
+    if ← path.pathExists then
+      if let some parent := (project / path).parent then IO.FS.createDirAll parent
+      discard <| IO.Process.output { cmd := "cp", args := #["-R", path.toString, (project / path).toString] }
   unless ← worktree.pathExists do
     discard <| git #["worktree", "add", "--detach", worktree.toString, commit]
-    let packages : System.FilePath := ".lake" / "packages"
-    if ← packages.pathExists then
-      IO.FS.createDirAll (project / ".lake")
-      discard <| IO.Process.output { cmd := "cp", args := #["-R", packages.toString, (project / ".lake").toString] }
-  IO.println s!"building {owner} as deployed at {commit.take 12}"
-  (← IO.getStdout).flush
+    copy (".lake" / "packages")
+    copy (".lake" / "togepi" / "artifacts")
+  IO.eprintln s!"building {owner} at {commit.take 12}"
+  let lock := project / "togepi.lock"
+  if !(← lock.pathExists) && !(← (project / "Vendor.lean").pathExists) then IO.FS.writeFile (project / "Vendor.lean") ""
+  if !(← (project / "Vendor.lean").pathExists) then
+    let current ← if ← System.FilePath.pathExists "togepi.lock" then IO.FS.readFile "togepi.lock" else pure ""
+    let some source := lockSource (← IO.FS.readFile lock) <|> lockSource current
+      | throw <| .userError s!"togepi.lock at {commit.take 12} doesn't name the Dependencies it locks: run togepi update"
+    discard <| IO.Process.output { cmd := "lake", args := #["build"], cwd := project }
+    let generated ← IO.Process.output { cmd := "lake", args := #["exe", "togepi", "generate", source], cwd := project }
+    unless generated.exitCode == 0 do
+      throw <| .userError s!"can't generate Vendor/ at {commit.take 12}: {generated.stderr.trimAsciiEnd}"
   let build ← IO.Process.output { cmd := "lake", args := #["build"], cwd := project }
   unless build.exitCode == 0 do
     throw <| .userError s!"can't build the deployed commit {commit.take 12}:\n{build.stdout.trimAsciiEnd}"
@@ -453,7 +465,8 @@ def Manifest.planBetween (manifest : Manifest) (owner : String) (named : List St
     | throw <| .userError "this project isn't committed to git, so there is nothing to compare with"
   let (base, tip) ← revisions named
   let recorded ← IO.ofExcept (Migration.stateOf (← exportedAt repository base owner))
-  let (desired, notes) ← match tip with
+  let built := tip.all (repository.clean && · == repository.head)
+  let (desired, notes) ← match tip.filter (fun _ => !built) with
     | some tip => pure ((← IO.ofExcept (Migration.stateOf (← exportedAt repository tip owner))), [])
     | none => pure (Migration.stateOfObjects manifest.ordered manifest.parents,
         if manifest.deferred.isEmpty then [] else

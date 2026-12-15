@@ -32,8 +32,13 @@ instance : ToJson Locked where
     [ ("requested", toJson l.requested), ("version", toJson l.resolved.version)
     , ("appVersion", toJson l.resolved.appVersion), ("artifacts", toJson l.artifacts), ("image", toJson l.image) ]
 
-def lockfileYaml (locked : List (String × Locked)) : String :=
-  (Json.mkObj [("dependencies", Json.mkObj (locked.map fun (name, l) => (name, toJson l)))]).toYaml
+def lockfileYaml (locked : List (String × Locked)) (source : Option String := none) : String :=
+  (Json.mkObj ([("dependencies", Json.mkObj (locked.map fun (name, l) => (name, toJson l)))]
+    ++ (source.map (("source", toJson ·))).toList)).toYaml
+
+def lockSource (text : String) : Option String := do
+  let [lock] ← (Yaml.parse text (plainAsText := true)).toOption | none
+  (lock.getObjValAs? String "source").toOption
 
 def run (command : String) (args : Array String) : IO String := do
   let output ← IO.Process.output { cmd := command, args }

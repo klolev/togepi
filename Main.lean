@@ -117,14 +117,15 @@ def cache : System.FilePath := ".lake" / "togepi" / "artifacts"
 def historyFile : System.FilePath := "togepi.history.json"
 
 def generateVendor (dependencies : Dependencies) : IO Unit := do
-  let modules ← generate dependencies (← readLock "togepi.lock") cache "Vendor" (← History.read historyFile)
+  let lock ← if ← System.FilePath.pathExists "togepi.lock" then readLock "togepi.lock" else pure []
+  let modules ← generate dependencies lock cache "Vendor" (← History.read historyFile)
   IO.println s!"generated {modules.length} modules in Vendor/"
 
 unsafe def update (name : String) : IO UInt32 := reporting do
   let dependencies ← load Dependencies ``Dependencies name.toName
   let previous ← if ← System.FilePath.pathExists "togepi.lock" then readLock "togepi.lock" else pure []
   let locked ← resolveAll dependencies cache
-  IO.FS.writeFile "togepi.lock" (lockfileYaml locked)
+  IO.FS.writeFile "togepi.lock" (lockfileYaml locked name)
   for (name, l) in locked do
     IO.println s!"{name} {l.requested} → {l.resolved.version} ({l.artifacts.length} files)"
   History.write historyFile

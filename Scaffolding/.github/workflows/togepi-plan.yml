@@ -1,0 +1,84 @@
+name: togepi plan
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        manifest: [Scaffold.prod]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Lean
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .lake
+            ~/.cache/togepi
+          key: togepi-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'togepi.lock') }}-${{ github.sha }}
+          restore-keys: togepi-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'togepi.lock') }}-
+
+      - name: Build
+        run: |
+          lake build Scaffold.Dependencies
+          lake exe togepi generate Scaffold.dependencies
+          lake build
+
+      - name: Plan
+        id: plan
+        env:
+          MANIFEST: ${{ matrix.manifest }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          set +e
+          lake exe togepi plan "$MANIFEST" "origin/$BASE...HEAD" --format markdown > "$RUNNER_TEMP/plan.md" 2> "$RUNNER_TEMP/plan.log"
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+          cat "$RUNNER_TEMP/plan.log" >&2
+
+      - name: Comment
+        if: always() && steps.plan.outcome != 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST: ${{ matrix.manifest }}
+          REPOSITORY: ${{ github.repository }}
+          PULL_REQUEST: ${{ github.event.pull_request.number }}
+        run: |
+          marker="<!-- togepi plan $MANIFEST -->"
+          cd "$RUNNER_TEMP"
+          {
+            echo "$marker"
+            if [ -s plan.md ]; then
+              cat plan.md
+            else
+              tick='`'
+              fence='```'
+              printf '### togepi plan for %s failed\n\n%s\n' "$tick$MANIFEST$tick" "$fence"
+              tail -n 50 plan.log
+              echo "$fence"
+            fi
+          } > comment.md
+          existing=$(gh api --paginate "repos/$REPOSITORY/issues/$PULL_REQUEST/comments" \
+            --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n 1)
+          if [ -n "$existing" ]; then
+            gh api --method PATCH "repos/$REPOSITORY/issues/comments/$existing" -F body=@comment.md > /dev/null
+          else
+            gh api "repos/$REPOSITORY/issues/$PULL_REQUEST/comments" -F body=@comment.md > /dev/null
+          fi
+
+      - name: Refuse
+        if: steps.plan.outputs.status != '0'
+        run: exit 1
