@@ -295,6 +295,12 @@ def Manifest.plan (manifest : Manifest) (owner : String) (connections : Connecti
     for (cluster, kubeconfig) in reached do
       targets := targets ++ [(cluster.map (·.name), toString kubeconfig, some kubeconfig, ← kubeconfig.recordedCommit owner)]
   let desired := Migration.stateOfObjects objects manifest.parents
+  let recordings := (targets.filterMap (·.2.2.2)).eraseDups
+  if recordings.length > 1 then
+    let recorded := targets.filterMap fun (_, cluster, _, commit) => commit.map fun commit =>
+      s!"{cluster} records {if commit.isEmpty then "uncommitted changes" else (commit.take 12).toString}"
+    return { planned with problems := planned.problems ++
+      [s!"{", ".intercalate recorded}: the last apply didn't finish recording, so plan and apply with --against <revision>"] }
   let mut used := []
   let mut checked := 0
   for (key, cluster, kubeconfig, commit) in targets do
@@ -317,27 +323,25 @@ def Manifest.plan (manifest : Manifest) (owner : String) (connections : Connecti
       planned := { planned with problems := planned.problems ++
         [s!"{cluster} runs {commit.take 12}, which isn't in this repository: fetch it, or plan with --against"] }
     | none, none => pure ()
-  let declared := targets.map (·.1)
-  let mut released : List String := []
-  for commit in (targets.filterMap (·.2.2.2)).eraseDups do
-    if commit.isEmpty || !(← available commit) then continue
-    let group := targets.filter (·.2.2.2 == some commit)
-    let clusters := group.map (·.1)
-    let within (state : Migration.State) := state.filter (clusters.contains ·.cluster)
-    let recorded ← IO.ofExcept (Migration.stateOf (← exportedAt repository commit owner))
-    let deployed := recorded.moved desired (declared.filterMap id)
-    let undeclared := (deployed.filter fun entry => !declared.contains entry.cluster && !released.contains (entry.cluster.getD "")
-      && (entry.owner.all fun owner => clusters.contains owner.1)).map ({ · with managed := false })
-    let names := (undeclared.filterMap (·.cluster)).eraseDups
-    released := released ++ names
-    let comparison := Migration.compare manifest.acknowledged (within deployed ++ undeclared) (within desired)
-    let left := names.filter fun name => !deployed.any (·.id == ⟨Migration.clusterKind, name, none⟩)
-    let notes := recorded.moves desired (declared.filterMap id)
-      ++ left.map (s!"{·} is no longer in the manifest, so its objects are left as they are")
-    let comparison := { comparison with notes := comparison.notes ++ notes }
-    planned := planned.add (group.map fun (_, cluster, _) => (cluster, s!"at {commit.take 12}")) comparison
-    used := used ++ comparison.used
-    checked := checked + group.length
+  if let some commit := recordings.head? then
+    if !commit.isEmpty && (← available commit) then
+      let group := targets.filter (·.2.2.2 == some commit)
+      let clusters := group.map (·.1)
+      let declared := (targets.map (·.1)).filterMap id
+      let within (state : Migration.State) := state.filter (clusters.contains ·.cluster)
+      let recorded ← IO.ofExcept (Migration.stateOf (← exportedAt repository commit owner))
+      let deployed := recorded.moved desired declared
+      let undeclared := (deployed.filter fun entry => !(entry.cluster.all declared.contains)
+        && (entry.owner.all fun owner => clusters.contains owner.1)).map ({ · with managed := false })
+      let comparison := Migration.compare manifest.acknowledged (within deployed ++ undeclared) (within desired)
+      let left := (undeclared.filterMap (·.cluster)).eraseDups.filter fun name =>
+        !deployed.any (·.id == ⟨Migration.clusterKind, name, none⟩)
+      let notes := recorded.moves desired declared
+        ++ left.map (s!"{·} is no longer in the manifest, so its objects are left as they are")
+      planned := planned.add (group.map fun (_, cluster, _) => (cluster, s!"at {commit.take 12}"))
+        { comparison with notes := comparison.notes ++ notes }
+      used := used ++ comparison.used
+      checked := checked + group.length
   if checked == targets.length then
     let unused := manifest.acknowledged.filter fun id => !used.any (·.sameObject id)
     let notes := unused.map (s!"{·} is acknowledged but nothing deletes it or drops its fields: remove the acknowledgement")
