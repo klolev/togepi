@@ -75,9 +75,51 @@ def compared (deployed : State) (acknowledged : List ObjectId := []) : List Stri
 #guard (compared (deployedWidget "example.com/v1" "1.0.0" r#"{"size": "Huge", "type": "spur"}"#)).1 ==
   ["Widget prod/gear as deployed doesn't fit the current types: spec: size: expected one of Small, Large"]
 
-#guard ({ compared := [("prod", "at 93396aab65bd"), ("staging", "from its live objects")], steps := ["update Widget prod/gear"]
+def gear : Key := (none, (Codegen.deployed "prod" : AnyObject).id.unversioned)
+
+#guard ({ compared := [("prod", "at 93396aab65bd"), ("staging", "from its live objects")], steps := [⟨.update, gear, []⟩]
           notes := ["a note"] } : Planned).report ==
   "compared with what's deployed: prod at 93396aab65bd, staging from its live objects\nupdate Widget prod/gear\nnote: a note\n"
+
+def onProd (key : Key) : Key := (some "prod", key.2)
+
+def sample : Planned :=
+  { between := some ("93396aab65bd0000", none), notes := ["a note"], problems := ["removing it deletes data"]
+    steps := [⟨.update, onProd gear, ["spec.size", "metadata.labels.team"]⟩, ⟨.update, onProd gear, ["metadata.labels.team"]⟩,
+      ⟨.update, onProd gear, ["metadata.annotations"]⟩,
+      ⟨.replace, (some "staging", gear.2), ["spec: type is immutable"]⟩, ⟨.delete, (some "prod", ⟨clusterKind, "tenant-a", none⟩), []⟩] }
+
+#guard sample.markdown "Tests.lab" == "### togepi plan for `Tests.lab`
+
+Comparing `93396aab65bd` with the working tree.
+
+> [!CAUTION]
+> This plan is refused, so it can't be applied:
+> - removing it deletes data
+
+#### prod
+
+- **update** Widget prod/gear: `spec.size`, `metadata.labels.team`
+- **delete** cluster tenant-a
+
+<details><summary>2 updates only change labels or annotations</summary>
+
+- **update** Widget prod/gear: `metadata.labels.team`
+- **update** Widget prod/gear: `metadata.annotations`
+
+</details>
+
+#### staging
+
+- **replace** Widget prod/gear, because spec: type is immutable
+
+> [!NOTE]
+> - a note
+
+"
+
+#guard ({ between := some ("93396aab65bd0000", some "020dfe9739ac0000") } : Planned).markdown "Tests.lab" ==
+  "### togepi plan for `Tests.lab`\n\nComparing `93396aab65bd` with `020dfe9739ac`.\n\nNo changes.\n"
 
 def stamped (json : Json) (owner : String := "Tests.lab") : Json :=
   let metadata := (json.getObjValD "metadata").setObjVal! "labels" (Json.mkObj [("togepi.dev/manifest", Json.str owner)])
@@ -93,7 +135,7 @@ def live : List Json :=
 def liveCompared (desired : List Json) (acknowledged : List ObjectId := []) : List String :=
   let desired := (stateOf (exported desired)).toOption.getD []
   let comparison := compare acknowledged (stateOfLive none "Tests.lab" live desired) desired
-  comparison.steps ++ comparison.problems
+  comparison.steps.map (·.describe) ++ comparison.problems
 
 #guard (stateOfLive none "Tests.lab" live []).map (·.id.name) == ["database", "data"]
 #guard liveCompared [live[0]!, live[1]!] == []

@@ -5,7 +5,7 @@ import Togepi.Deployed
 open Lean Togepi
 
 def usage : String :=
-  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies> <manifest>...\n                                  drop kept CRD versions that no cluster of those manifests runs\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest> [<revisions>]\n                                  show what a change does, like git diff: no revision compares the working tree with HEAD,\n                                  <rev> the working tree with rev, <a> <b> or <a>..<b> two commits, <a>...<b> b with where it\n                                  branched from a; --deployed compares the working tree with what each cluster runs\n  togepi diff <manifest>          show what apply would change in each cluster\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply reach named clusters through togepi.clusters.yaml (or $TOGEPI_CLUSTERS), which maps names to a context and kubeconfig:\n  prod:\n    context: prod-admin\n    kubeconfig: /path/to/kubeconfig\nmanifests without cluster blocks use the current context, or --context <name>\napply checks against what each cluster records, or with --against <revision> against that revision"
+  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies> <manifest>...\n                                  drop kept CRD versions that no cluster of those manifests runs\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest> [<revisions>]\n                                  show what a change does, like git diff: no revision compares the working tree with HEAD,\n                                  <rev> the working tree with rev, <a> <b> or <a>..<b> two commits, <a>...<b> b with where it\n                                  branched from a; --deployed compares the working tree with what each cluster runs;\n                                  --format markdown writes it for a pull request comment\n  togepi diff <manifest>          show what apply would change in each cluster\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply reach named clusters through togepi.clusters.yaml (or $TOGEPI_CLUSTERS), which maps names to a context and kubeconfig:\n  prod:\n    context: prod-admin\n    kubeconfig: /path/to/kubeconfig\nmanifests without cluster blocks use the current context, or --context <name>\napply checks against what each cluster records, or with --against <revision> against that revision"
 
 def libraryName (project : String) : String :=
   String.join <| (project.splitOn "-").map fun part => part.capitalize
@@ -86,7 +86,15 @@ unsafe def exportManifest (name : String) : IO UInt32 := reporting do
 unsafe def exportJson (name : String) : IO UInt32 := reporting do
   IO.println (← load Manifest ``Manifest name.toName).exported.compress
 
+def formatted : List String → Option (Bool × List String)
+  | "--format" :: "markdown" :: rest => (formatted rest).map fun (_, flags) => (true, flags)
+  | "--format" :: "text" :: rest => (formatted rest).map fun (_, flags) => (false, flags)
+  | "--format" :: _ => none
+  | flag :: rest => (formatted rest).map fun (markdown, flags) => (markdown, flag :: flags)
+  | [] => some (false, [])
+
 unsafe def planManifest (name : String) (flags : List String) : IO UInt32 := do
+  let some (markdown, flags) := formatted flags | IO.eprintln usage; return 1
   if flags.any (·.startsWith "--") && !flags.head?.any (· == "--deployed") then
     IO.eprintln usage
     return 1
@@ -97,7 +105,7 @@ unsafe def planManifest (name : String) (flags : List String) : IO UInt32 := do
       | ["--deployed"] => do manifest.plan name (← Connections.load none) none
       | ["--deployed", "--context", context] => do manifest.plan name (← Connections.load (some context)) none
       | revisions => manifest.planBetween name revisions
-    IO.print planned.report
+    IO.print (if markdown then planned.markdown name else planned.report)
     refused := !planned.problems.isEmpty
   catch e =>
     IO.eprintln s!"togepi: {e}"

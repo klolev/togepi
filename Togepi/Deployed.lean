@@ -119,8 +119,48 @@ def changedClaims (deployed manifest : State) (key : Key) : Bool :=
       (entry.json.getObjValD "spec").getObjValD "volumeClaimTemplates"
     templates deployed != templates manifest
 
+inductive Action where
+  | create | update | replace | delete | orphan | await
+  deriving BEq
+
+structure Change where
+  action : Action
+  key : Key
+  detail : List String := []
+
+def Change.verb (change : Change) : String :=
+  match change.action with
+  | .create => "create"
+  | .update => "update"
+  | .replace => "replace"
+  | .delete => "delete"
+  | .orphan => "delete, keeping what it owns,"
+  | .await => "wait for"
+
+def Change.describe (change : Change) : String :=
+  match change.action with
+  | .replace => s!"replace {change.key.describe}: {"; ".intercalate change.detail}"
+  | .orphan => s!"delete {change.key.describe}, keeping what it owns"
+  | _ => s!"{change.verb} {change.key.describe}"
+
+def Change.metadataOnly (change : Change) : Bool :=
+  change.action == .update && !change.detail.isEmpty
+    && change.detail.all fun field => ["metadata.labels", "metadata.annotations"].any fun metadata =>
+      field == metadata || field.startsWith s!"{metadata}."
+
+def changedFields (previous entry : Json) : List String :=
+  ((History.diff previous entry).filterMap fun operation => (operation.getObjValAs? String "path").toOption.map fieldPath).eraseDups
+
+def Change.ofStep {policy : Policy} {first second : State} : Step policy first second → Change
+  | .create entry .. => ⟨.create, entry.key, []⟩
+  | .update entry previous .. => ⟨.update, entry.key, changedFields previous.json entry.json⟩
+  | .replace entry previous .. => ⟨.replace, entry.key, previous.changes entry⟩
+  | .delete key .. => ⟨.delete, key, []⟩
+  | .orphan key .. => ⟨.orphan, key, []⟩
+  | .await key .. => ⟨.await, key, []⟩
+
 structure Comparison where
-  steps : List String := []
+  steps : List Change := []
   replaced : List Key := []
   notes : List String := []
   problems : List String := []
@@ -133,7 +173,7 @@ def compare (acknowledged : List ObjectId) (deployed desired : State) : Comparis
   | .ok plan =>
     let claims := (plan.replaced.filter (changedClaims prepared.deployed desired)).map fun key =>
       s!"{key.2} keeps its existing claims, which don't pick up the new volumeClaimTemplates: resize them separately"
-    { steps := plan.describe, replaced := plan.replaced, notes := prepared.notes ++ claims, problems := prepared.problems
+    { steps := plan.steps.toList.map fun ⟨_, _, step⟩ => Change.ofStep step, replaced := plan.replaced, notes := prepared.notes ++ claims, problems := prepared.problems
       used := plan.removed.flatMap (fun key => (prepared.deployed.cascade key).map (·.id)) ++ prepared.dropped }
 
 end Migration
@@ -238,9 +278,9 @@ def Migration.compareRecorded (acknowledged : List ObjectId) (recorded desired :
   { comparison with notes := comparison.notes ++ notes }
 
 structure Planned where
-  between : Option String := none
+  between : Option (String × Option String) := none
   compared : List (String × String) := []
-  steps : List String := []
+  steps : List Migration.Change := []
   replaced : List Migration.Key := []
   notes : List String := []
   problems : List String := []
@@ -254,11 +294,50 @@ def Planned.add (planned : Planned) (compared : List (String × String)) (compar
 def Planned.report (planned : Planned) : String :=
   let compared := planned.compared.map fun (cluster, deployed) => s!"{cluster} {deployed}"
   (match planned.between with
-    | some between => s!"comparing {between}\n"
+    | some (base, tip) => s!"comparing {base.take 12} with {(tip.map (·.take 12 |>.toString)).getD "the working tree"}\n"
       ++ if planned.steps.isEmpty && planned.notes.isEmpty && planned.problems.isEmpty then "no changes\n" else ""
     | none => if compared.isEmpty then "" else s!"compared with what's deployed: {", ".intercalate compared}\n")
-    ++ String.join (planned.steps.map (s!"{·}\n")) ++ String.join (planned.notes.map (s!"note: {·}\n"))
+    ++ String.join (planned.steps.map (s!"{·.describe}\n")) ++ String.join (planned.notes.map (s!"note: {·}\n"))
     ++ String.join (planned.problems.map (s!"refused: {·}\n"))
+
+def Migration.Key.object (key : Migration.Key) : String :=
+  if key.2.gvk == Migration.clusterKind then s!"cluster {key.2.name}" else toString key.2
+
+def Migration.Change.markdown (change : Migration.Change) : String :=
+  let fields := change.detail.take 6 |>.map (s!"`{·}`")
+  let more := if change.detail.length > 6 then [s!"{change.detail.length - 6} more"] else []
+  let detail := match change.action with
+    | .update => if fields.isEmpty then "" else s!": {", ".intercalate (fields ++ more)}"
+    | .replace => s!", because {"; ".intercalate change.detail}"
+    | _ => ""
+  s!"- **{change.verb}** {change.key.object}{detail}\n"
+
+def Planned.markdown (planned : Planned) (manifest : String) : String := Id.run do
+  let mut text := s!"### togepi plan for `{manifest}`\n\n"
+  match planned.between with
+  | some (base, tip) =>
+    text := text ++ s!"Comparing `{base.take 12}` with {(tip.map (s!"`{·.take 12}`")).getD "the working tree"}.\n\n"
+  | none => unless planned.compared.isEmpty do
+    let compared := planned.compared.map fun (cluster, deployed) => s!"{cluster} {deployed}"
+    text := text ++ s!"Compared with what's deployed: {", ".intercalate compared}.\n\n"
+  unless planned.problems.isEmpty do
+    text := text ++ "> [!CAUTION]\n> This plan is refused, so it can't be applied:\n"
+      ++ String.join (planned.problems.map (s!"> - {·}\n")) ++ "\n"
+  let clusters := (planned.steps.map (·.key.1)).eraseDups
+  for cluster in clusters do
+    let changes := planned.steps.filter (·.key.1 == cluster)
+    let (quiet, loud) := changes.partition (·.metadataOnly)
+    if let some cluster := cluster then text := text ++ s!"#### {cluster}\n\n"
+    text := text ++ String.join (loud.map (·.markdown))
+    unless quiet.isEmpty do
+      let count := if quiet.length == 1 then "1 update only changes" else s!"{quiet.length} updates only change"
+      text := text ++ (if loud.isEmpty then "" else "\n") ++ s!"<details><summary>{count} labels or annotations</summary>\n\n"
+        ++ String.join (quiet.map (·.markdown)) ++ "\n</details>\n"
+    text := text ++ "\n"
+  unless planned.notes.isEmpty do
+    text := text ++ "> [!NOTE]\n" ++ String.join (planned.notes.map (s!"> - {·}\n")) ++ "\n"
+  if planned.steps.isEmpty && planned.problems.isEmpty && planned.notes.isEmpty then text := text ++ "No changes.\n"
+  return text
 
 def Manifest.targets (manifest : Manifest) (resolved : List AnyObject := []) : List (Option Cluster) :=
   match (manifest.clusters.map (fun node => ({ name := node.name } : Cluster)) ++ resolved.filterMap (·.cluster)).eraseDups with
@@ -374,13 +453,13 @@ def Manifest.planBetween (manifest : Manifest) (owner : String) (named : List St
     | throw <| .userError "this project isn't committed to git, so there is nothing to compare with"
   let (base, tip) ← revisions named
   let recorded ← IO.ofExcept (Migration.stateOf (← exportedAt repository base owner))
-  let (desired, described, notes) ← match tip with
-    | some tip => pure ((← IO.ofExcept (Migration.stateOf (← exportedAt repository tip owner))), tip.take 12 |>.toString, [])
-    | none => pure (Migration.stateOfObjects manifest.ordered manifest.parents, "the working tree",
+  let (desired, notes) ← match tip with
+    | some tip => pure ((← IO.ofExcept (Migration.stateOf (← exportedAt repository tip owner))), [])
+    | none => pure (Migration.stateOfObjects manifest.ordered manifest.parents,
         if manifest.deferred.isEmpty then [] else
           [s!"what this manifest declares after reading {", ".intercalate manifest.unplanned} isn't planned"])
   let clusters := (desired.map (·.cluster) ++ (recorded.filter (·.cluster.isNone)).map (·.cluster)).eraseDups
   let comparison := Migration.compareRecorded manifest.acknowledged recorded desired clusters
-  return ({ between := s!"{base.take 12} with {described}", notes } : Planned).add [] comparison
+  return ({ between := some (base, tip), notes } : Planned).add [] comparison
 
 end Togepi
