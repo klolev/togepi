@@ -17,6 +17,16 @@ def validProjectName (name : String) : Bool :=
 def ignored (path : System.FilePath) : Bool :=
   path.fileName == some ".lake" || path.fileName == some "lake-manifest.json"
 
+def togepiRepository : String := "https://github.com/klolev/togepi"
+
+def published (sources : System.FilePath) : IO (Option String) := do
+  let run (args : Array String) := IO.Process.output { cmd := "git", args, cwd := sources }
+  let head ← run #["rev-parse", "HEAD"]
+  let remote ← run #["branch", "--remotes", "--contains", "HEAD"]
+  let status ← run #["status", "--porcelain", "--untracked-files=no"]
+  if head.exitCode != 0 || remote.stdout.trimAscii.isEmpty || !status.stdout.trimAscii.isEmpty then return none
+  return some head.stdout.trimAscii.toString
+
 def initProject (project : String) : IO UInt32 := do
   unless validProjectName project do
     IO.eprintln s!"togepi: invalid project name {project}: use letters, digits and '-', starting with a letter"
@@ -30,6 +40,9 @@ def initProject (project : String) : IO UInt32 := do
   let togepi ← IO.FS.realPath togepi
   let scaffolding := togepi / "Scaffolding"
   let library := libraryName project
+  let requirement := match ← published togepi with
+    | some commit => s!"git = \"{togepiRepository}\"\nrev = \"{commit}\""
+    | none => s!"path = \"{togepi}\""
   let rename (text : String) := text.replace "Scaffold" library |>.replace "scaffold" project
   for source in ← scaffolding.walkDir (enter := fun path => pure !ignored path) do
     if ignored source || (← source.isDir) then continue
@@ -37,7 +50,7 @@ def initProject (project : String) : IO UInt32 := do
     let target := dir / rename relative
     if let some parent := target.parent then IO.FS.createDirAll parent
     let text := rename (← IO.FS.readFile source)
-    IO.FS.writeFile target (text.replace "path = \"..\"" s!"path = \"{togepi}\"")
+    IO.FS.writeFile target (text.replace "path = \"..\"" requirement)
   IO.FS.writeFile (dir / "lean-toolchain") s!"leanprover/lean4:v{Lean.versionString}\n"
   IO.println s!"created {project}\n  cd {project} && lake build && lake exe togepi export {library}.prod"
   return 0
