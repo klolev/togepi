@@ -74,6 +74,11 @@ unsafe def load (α : Type) (typeName : Name) (decl : Name) : IO α := do
     throw <| .userError s!"{decl} is a {info.type}, not a {typeName.getString!}"
   IO.ofExcept <| env.evalConst α {} decl
 
+unsafe def loadBuilt (name : String) : IO Manifest := do
+  let check ← IO.Process.output { cmd := "lake", args := #["build", "--no-build"] }
+  unless check.exitCode == 0 do throw <| .userError "the build is out of date: run lake build first"
+  load Manifest ``Manifest name.toName
+
 unsafe def reporting (action : IO Unit) : IO UInt32 := do
   try
     action
@@ -83,10 +88,10 @@ unsafe def reporting (action : IO Unit) : IO UInt32 := do
     return 1
 
 unsafe def exportManifest (name : String) : IO UInt32 := reporting do
-  IO.print (← load Manifest ``Manifest name.toName).toYaml
+  IO.print (← loadBuilt name).toYaml
 
 unsafe def exportJson (name : String) : IO UInt32 := reporting do
-  IO.println (← load Manifest ``Manifest name.toName).exported.compress
+  IO.println (← loadBuilt name).exported.compress
 
 def formatted : List String → Option (Bool × List String)
   | "--format" :: "markdown" :: rest => (formatted rest).map fun (_, flags) => (true, flags)
@@ -102,7 +107,7 @@ unsafe def planManifest (name : String) (flags : List String) : IO UInt32 := do
     return 1
   let mut refused := false
   try
-    let manifest ← load Manifest ``Manifest name.toName
+    let manifest ← loadBuilt name
     let planned ← match flags with
       | ["--deployed"] => do manifest.plan name (← Connections.load none) none
       | ["--deployed", "--context", context] => do manifest.plan name (← Connections.load (some context)) none
@@ -172,7 +177,7 @@ unsafe def regenerate (name : String) : IO UInt32 := reporting do
 
 unsafe def reconcile (action : Manifest → String → Connections → IO String) (name : String)
     (context : Option String := none) : IO UInt32 := reporting do
-  IO.print (← action (← load Manifest ``Manifest name.toName) name (← Connections.load context))
+  IO.print (← action (← loadBuilt name) name (← Connections.load context))
 
 def options : List String → Option (Option String × Option String)
   | [] => some (none, none)

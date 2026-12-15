@@ -243,42 +243,83 @@ def Kubeconfig.record (cluster : Kubeconfig) (owner commit : String) : IO Unit :
 def available (commit : String) : IO Bool :=
   return (← gitOutput #["cat-file", "-e", s!"{commit}^\{commit}"]).isSome
 
+def cacheRoot : IO System.FilePath := do
+  let base := (← IO.getEnv "XDG_CACHE_HOME").map System.FilePath.mk |>.getD ((← IO.getEnv "HOME").getD "." / ".cache")
+  return base / "togepi"
+
+def commonDirectory (directory : Option System.FilePath := none) : IO (Option System.FilePath) := do
+  let some common ← gitOutput #["rev-parse", "--path-format=absolute", "--git-common-dir"] directory | return none
+  return some (← IO.FS.realPath common)
+
+def Repository.checkout (repository : Repository) (worktree : System.FilePath) (commit : String) : IO Unit := do
+  let lake := worktree / repository.project / ".lake"
+  if (← worktree.pathExists) && (← commonDirectory worktree) == (← commonDirectory) then
+    discard <| git #["checkout", "--quiet", "--detach", "--force", commit] worktree
+    return
+  let kept := worktree.withExtension "lake"
+  if ← kept.pathExists then IO.FS.removeDirAll kept
+  if ← lake.pathExists then IO.FS.rename lake kept
+  if ← worktree.pathExists then IO.FS.removeDirAll worktree
+  discard <| git #["worktree", "prune"]
+  discard <| git #["worktree", "add", "--detach", "--force", worktree.toString, commit]
+  if ← kept.pathExists then
+    IO.FS.rename kept lake
+  else if ← System.FilePath.pathExists (".lake" / "packages") then
+    IO.FS.createDirAll lake
+    discard <| IO.Process.output { cmd := "cp", args := #["-R", ((".lake" : System.FilePath) / "packages").toString, lake.toString] }
+
+def generateVendor (project : System.FilePath) (commit : String) : IO Unit := do
+  let lock := project / "togepi.lock"
+  let marker := project / ".lake" / "togepi" / "generated.lock"
+  let locked ← if ← lock.pathExists then IO.FS.readFile lock else pure ""
+  let generated ← if ← marker.pathExists then IO.FS.readFile marker else pure ""
+  if locked == generated && (← (project / "Vendor.lean").pathExists) then return
+  if locked.isEmpty then
+    if ← (project / "Vendor").pathExists then IO.FS.removeDirAll (project / "Vendor")
+    IO.FS.writeFile (project / "Vendor.lean") ""
+  else
+    let current ← if ← System.FilePath.pathExists "togepi.lock" then IO.FS.readFile "togepi.lock" else pure ""
+    let some source := lockSource locked <|> lockSource current
+      | throw <| .userError s!"togepi.lock at {commit.take 12} doesn't name the Dependencies it locks: run togepi update"
+    let artifacts := (".lake" : System.FilePath) / "togepi" / "artifacts"
+    if (← artifacts.pathExists) && !(← (project / artifacts).pathExists) then
+      IO.FS.createDirAll (project / ".lake" / "togepi")
+      discard <| IO.Process.output { cmd := "cp", args := #["-R", artifacts.toString, (project / artifacts).toString] }
+    discard <| IO.Process.output { cmd := "lake", args := #["build"], cwd := project }
+    let output ← IO.Process.output { cmd := "lake", args := #["exe", "togepi", "generate", source], cwd := project }
+    unless output.exitCode == 0 do
+      throw <| .userError s!"can't generate Vendor/ at {commit.take 12}: {output.stderr.trimAsciiEnd}"
+  IO.FS.createDirAll (project / ".lake" / "togepi")
+  IO.FS.writeFile marker locked
+
 def exportedAt (repository : Repository) (commit owner : String) : IO Json := do
-  let cache := (← IO.getEnv "XDG_CACHE_HOME").map System.FilePath.mk |>.getD ((← IO.getEnv "HOME").getD "." / ".cache")
-  let worktree := cache / "togepi" / "deployed" / toString (hash repository.root.toString) / commit
-  let project := worktree / repository.project
-  let exported := project / ".lake" / "togepi" / s!"{owner}.json"
+  let root ← cacheRoot
+  let exported := root / "exports" / commit / repository.project / s!"{owner}.json"
   if ← exported.pathExists then
     if let .ok json := Json.parse (← IO.FS.readFile exported) then return json
-  let copy (path : System.FilePath) := do
-    if ← path.pathExists then
-      if let some parent := (project / path).parent then IO.FS.createDirAll parent
-      discard <| IO.Process.output { cmd := "cp", args := #["-R", path.toString, (project / path).toString] }
-  unless ← worktree.pathExists do
-    discard <| git #["worktree", "add", "--detach", worktree.toString, commit]
-    copy (".lake" / "packages")
-    copy (".lake" / "togepi" / "artifacts")
-  IO.eprintln s!"building {owner} at {commit.take 12}"
-  let lock := project / "togepi.lock"
-  if !(← lock.pathExists) && !(← (project / "Vendor.lean").pathExists) then IO.FS.writeFile (project / "Vendor.lean") ""
-  if !(← (project / "Vendor.lean").pathExists) then
-    let current ← if ← System.FilePath.pathExists "togepi.lock" then IO.FS.readFile "togepi.lock" else pure ""
-    let some source := lockSource (← IO.FS.readFile lock) <|> lockSource current
-      | throw <| .userError s!"togepi.lock at {commit.take 12} doesn't name the Dependencies it locks: run togepi update"
-    discard <| IO.Process.output { cmd := "lake", args := #["build"], cwd := project }
-    let generated ← IO.Process.output { cmd := "lake", args := #["exe", "togepi", "generate", source], cwd := project }
-    unless generated.exitCode == 0 do
-      throw <| .userError s!"can't generate Vendor/ at {commit.take 12}: {generated.stderr.trimAsciiEnd}"
-  let build ← IO.Process.output { cmd := "lake", args := #["build"], cwd := project }
-  unless build.exitCode == 0 do
-    throw <| .userError s!"can't build the deployed commit {commit.take 12}:\n{build.stdout.trimAsciiEnd}"
-  let output ← IO.Process.output { cmd := "lake", args := #["exe", "togepi", "export", owner, "--json"], cwd := project }
-  unless output.exitCode == 0 do
-    throw <| .userError s!"can't export {owner} at {commit.take 12}: {output.stderr.trimAsciiEnd}"
-  let json ← IO.ofExcept (Json.parse output.stdout)
-  IO.FS.createDirAll (project / ".lake" / "togepi")
-  IO.FS.writeFile exported output.stdout
-  return json
+  let builds := root / "builds"
+  IO.FS.createDirAll builds
+  let key := toString (hash repository.root.toString)
+  let lock ← IO.FS.Handle.mk (builds / s!"{key}.lock") .write
+  lock.lock
+  try
+    let worktree := builds / key
+    let project := worktree / repository.project
+    IO.eprintln s!"building {owner} at {commit.take 12}"
+    repository.checkout worktree commit
+    generateVendor project commit
+    let build ← IO.Process.output { cmd := "lake", args := #["build"], cwd := project }
+    unless build.exitCode == 0 do
+      throw <| .userError s!"can't build {commit.take 12}:\n{build.stdout.trimAsciiEnd}"
+    let output ← IO.Process.output { cmd := "lake", args := #["exe", "togepi", "export", owner, "--json"], cwd := project }
+    unless output.exitCode == 0 do
+      throw <| .userError s!"can't export {owner} at {commit.take 12}: {output.stderr.trimAsciiEnd}"
+    let json ← IO.ofExcept (Json.parse output.stdout)
+    if let some parent := exported.parent then IO.FS.createDirAll parent
+    IO.FS.writeFile exported output.stdout
+    return json
+  finally
+    lock.unlock
 
 def Migration.compareRecorded (acknowledged : List ObjectId) (recorded desired : Migration.State) (clusters : List (Option String)) :
     Migration.Comparison :=

@@ -28,7 +28,7 @@ jobs:
         with:
           path: |
             .lake
-            ~/.cache/togepi
+            ~/.cache/togepi/exports
           key: togepi-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'togepi.lock') }}-${{ github.sha }}
           restore-keys: togepi-${{ hashFiles('lean-toolchain', 'lake-manifest.json', 'togepi.lock') }}-
 
