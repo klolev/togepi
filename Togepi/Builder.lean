@@ -13,6 +13,7 @@ structure Declarations where
   stage : Nat := 0
   waits : List ObjectId := []
   deferred : List Deferred := []
+  clusters : List ClusterNode := []
 
 structure Builder (α : Type) where
   state : StateM Declarations α
@@ -123,15 +124,20 @@ instance : Defer Read Builder := ⟨Builder.defer⟩
 instance : Defer Read Namespaced := ⟨fun read ns => Builder.defer ((· ns) <$> read)⟩
 instance : Defer Read Fleet := ⟨fun read => ⟨Builder.defer ((·.builder) <$> read)⟩⟩
 
-def cluster (target : Cluster) (body : Builder Unit) : Fleet Unit :=
+def cluster (target : Cluster) (body : Builder Unit) (via : Connection := .supplied) : Builder Unit :=
   let declared := body.declarations
-  ⟨Builder.emit (declared.objects.map ({ · with cluster := some target })) *> Builder.modify fun d =>
-    { d with deferred := d.deferred ++ declared.deferred.map fun deferred =>
-      { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits, cluster := some target } }⟩
+  Builder.emit (declared.objects.map fun o => { o with cluster := o.cluster <|> some target }) *> Builder.modify fun d =>
+    { d with
+      deferred := d.deferred ++ declared.deferred.map fun deferred =>
+        { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits
+                        cluster := deferred.cluster <|> some target }
+      clusters := d.clusters ++ { name := target.name, connection := via } :: declared.clusters.map fun node =>
+        { node with parent := node.parent <|> some target.name } }
 
 def Manifest.of (fleet : Fleet Unit)
-    (valid : Manifest.Valid fleet.builder.bundle.objects fleet.builder.declarations.deferred := by valid_manifest)
+    (valid : Manifest.Valid fleet.builder.declarations.clusters fleet.builder.bundle.objects
+      fleet.builder.declarations.deferred := by valid_manifest)
     (acknowledged : List ObjectId := []) : Manifest :=
-  ⟨fleet.builder.bundle, fleet.builder.declarations.deferred, acknowledged, valid⟩
+  ⟨fleet.builder.bundle, fleet.builder.declarations.deferred, fleet.builder.declarations.clusters, acknowledged, valid⟩
 
 end Togepi

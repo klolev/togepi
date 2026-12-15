@@ -164,19 +164,13 @@ example : Manifest := .of ado
   role
   cluster "eu" (namespaced "web" (app "web"))
 
-/-- error: Application type mismatch: The argument
-  cluster { name := "us" } (namespaced "web" fun ns => Builder.emitIn ns (app "web" ns).objects)
-has type
-  Fleet Unit
-but is expected to have type
-  Builder Unit
-in the application
-  cluster { name := "eu" }
-    (cluster { name := "us" } (namespaced "web" fun ns => Builder.emitIn ns (app "web" ns).objects)) -/
-#guard_msgs in
-example : Manifest := .of ado
+def nestedFleet : Manifest := .of ado
   cluster "eu" ado
+    namespaced "web" (app "web")
     cluster "us" (namespaced "web" (app "web"))
+
+#guard nestedFleet.clusters == [{ name := "eu" }, { name := "us", parent := some "eu" }]
+#guard (nestedFleet.bundle.objects.map (·.cluster.map toString)).eraseDups == [some "eu", some "us"]
 
 end Tests.Bundle
 

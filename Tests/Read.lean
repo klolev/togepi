@@ -16,9 +16,10 @@ def mgmt : Cluster := "mgmt"
 
 def rookNode : Reference (Secret CsiKeys) "rook-ceph" := .existing "rook-csi-rbd-node"
 def tenantAccess : Reference (Secret Access) "tenants" := .existing "tenant-a-kubeconfig"
-def tenantA : Cluster := .fromSecret "tenant-a" mgmt (tenantAccess.key .value)
+def tenantA : Cluster := "tenant-a"
+def tenantConnection : Connection := .secret (tenantAccess.key .value)
 
-#guard tenantA == { name := "tenant-a", connection := .secret "mgmt" "tenants" "tenant-a-kubeconfig" "value" none }
+#guard tenantConnection == .stored "tenants" "tenant-a-kubeconfig" "value"
 
 def secretJson (pairs : List (String × String)) : Json :=
   Json.mkObj [("data", Json.mkObj (pairs.map fun (key, value) => (key, toJson (base64 value.toUTF8))))]
@@ -30,15 +31,17 @@ def mirrored (keys : CsiKeys) : Object (Secret CsiKeys) "kube-system" :=
   { metadata.name := "rook-csi-rbd-node", body.data := keys }
 
 def tenant : Fleet Unit := ado
-  cluster mgmt (namespaced "tenants" (config "capi"))
-  let node ← mgmt.read rookNode
-  cluster tenantA (mirrored node)
+  cluster mgmt ado
+    namespaced "tenants" (config "capi")
+    cluster tenantA (via := tenantConnection) ado
+      let node ← mgmt.read rookNode
+      mirrored node
 
 def manifest : Manifest := .of tenant
 
 #guard manifest.bundle.objects.length == 2
 #guard (manifest.deferred.flatMap (·.read.reads)).map toString == ["Secret rook-ceph/rook-csi-rbd-node in mgmt"]
-#guard manifest.clusters == [mgmt]
+#guard manifest.clusters == [{ name := "mgmt" }, { name := "tenant-a", parent := some "mgmt", connection := tenantConnection }]
 
 def resolved (present : List (ObjectId × Json)) : Option (List AnyObject) :=
   manifest.deferred.head?.bind (·.resolve (live present) |>.map (·.1))
@@ -202,39 +205,49 @@ def otherAccess : Reference (Secret Access) "tenants" := .existing "tenant-b-kub
 error: could not synthesize default value for parameter 'valid' using tactics
 ---
 error: invalid bundle:
-cluster tenant-a is declared more than once with different connections
+cluster tenant-a is declared in more than one place or with different connections
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  cluster mgmt (namespaced "tenants" (config "capi"))
-  cluster tenantA (namespaced "csi" (tenantNote "first"))
-  cluster (.fromSecret "tenant-a" mgmt (otherAccess.key .value)) (namespaced "settings" (tenantNote "second"))
+  cluster mgmt ado
+    namespaced "tenants" (config "capi")
+    cluster tenantA (via := tenantConnection) (namespaced "csi" (tenantNote "first"))
+    cluster tenantA (via := .secret (otherAccess.key .value)) (namespaced "settings" (tenantNote "second"))
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
 ---
 error: invalid bundle:
-cluster mgmt is declared more than once with different connections
+cluster mgmt is declared in more than one place or with different connections
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  cluster mgmt (namespaced "tenants" (config "capi"))
-  cluster (.fromSecret "mgmt" tenantA (otherAccess.key .value)) (namespaced "settings" (tenantNote "second"))
-
-def first : Cluster := .fromSecret "first" "second" (tenantAccess.key .value)
-def second : Cluster := .fromSecret "second" "first" (tenantAccess.key .value)
+  cluster mgmt ado
+    namespaced "tenants" (config "capi")
+    cluster tenantA (via := tenantConnection) ado
+      cluster mgmt (namespaced "settings" (tenantNote "second"))
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
 ---
 error: invalid bundle:
-cluster first is reached through itself
-cluster second is reached through itself
+cluster tenant-a reads its kubeconfig from a Secret, so it has to be nested in the cluster holding that Secret
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  cluster first (namespaced "csi" (tenantNote "first"))
-  cluster second (namespaced "csi" (tenantNote "second"))
+  cluster tenantA (via := tenantConnection) (namespaced "csi" (tenantNote "first"))
+
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: invalid bundle once its reads resolve:
+cluster tenant-a is only declared after a read: move the read inside its cluster block
+-/
+#guard_msgs in
+example : Manifest := .of ado
+  cluster mgmt (namespaced "tenants" (config "capi"))
+  let node ← mgmt.read rookNode
+  cluster tenantA (mirrored node)
 
 def sameCluster : Manifest := .of ado
   cluster mgmt (namespaced "tenants" (config "capi"))

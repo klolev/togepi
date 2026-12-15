@@ -11,9 +11,11 @@ namespace Togepi.Migration
 
 abbrev Key := Option String × ObjectId
 
+def clusterKind : GVK := ⟨"togepi", "", "Cluster"⟩
+
 def Key.describe (key : Key) : String :=
   match key.1 with
-  | some cluster => s!"{key.2} on {cluster}"
+  | some parent => if key.2.gvk == clusterKind then s!"cluster {key.2.name} under {parent}" else s!"{key.2} on {parent}"
   | none => toString key.2
 
 
@@ -72,10 +74,37 @@ def State.collect (state : State) (key : Key) : State :=
 def State.lost (state : State) (key : Key) (policy : Policy) : List Key :=
   ((state.cascade key).filter fun entry => entry.persistent && !policy.acknowledged.contains entry.id).map (·.key)
 
-def State.created (state : State) (creators : List (String × String × ObjectId)) : State :=
-  state.map fun entry => match creators.find? fun (cluster, _) => entry.cluster == some cluster with
-    | some (_, parent, creator) => if entry.owner.isSome then entry else { entry with owner := some (some parent, creator.unversioned) }
+def State.nested (state : State) (parents : List (String × String)) : State :=
+  let node (name : String) : ObjectId := ⟨clusterKind, name, none⟩
+  let owned := state.map fun entry => match entry.cluster.bind (List.lookup · parents) with
+    | some parent => if entry.owner.isSome then entry else { entry with owner := some (some parent, node entry.cluster.get!) }
     | none => entry
+  parents.map (fun (name, parent) =>
+    { cluster := some parent, id := node name, json := .null
+      owner := (List.lookup parent parents).map ((some ·, node parent)) }) ++ owned
+
+def State.parentIn (state : State) (name : String) : Option (Option String) :=
+  (state.find? fun entry => entry.id.gvk == clusterKind && entry.id.name == name).map (·.cluster)
+
+def State.moves (deployed desired : State) (declared : List String) : List String :=
+  deployed.filterMap fun entry => do
+    guard (entry.id.gvk == clusterKind && declared.contains entry.id.name)
+    let target := (desired.parentIn entry.id.name).getD none
+    guard (target != entry.cluster)
+    let place := match target with
+      | some parent => s!"under {parent}"
+      | none => "to the top level"
+    return s!"cluster {entry.id.name} moves from under {entry.cluster.getD ""} {place}, so nothing on it is deleted"
+
+def State.moved (deployed desired : State) (declared : List String) : State :=
+  let parentIn := desired.parentIn
+  let relocated (key : Key) : Option Key :=
+    if key.2.gvk != clusterKind then some key else match parentIn key.2.name with
+      | some parent => some (parent, key.2)
+      | none => if declared.contains key.2.name then none else some key
+  deployed.filterMap fun entry => do
+    let (cluster, _) ← relocated entry.key
+    return { entry with cluster, owner := entry.owner.bind relocated }
 
 def State.managed (state : State) : List Key := (state.filter (·.managed)).map (·.key)
 

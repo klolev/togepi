@@ -11,14 +11,13 @@ open Lean (Json toJson)
 
 namespace Togepi
 
-def creatorJson (cluster : Cluster) : Json :=
-  match cluster.creator with
-  | some (parent, creator) => Json.mkObj [("cluster", Lean.toJson parent), ("object", creator.stub)]
-  | none => .null
+def Manifest.parents (manifest : Manifest) : List (String × String) :=
+  manifest.clusters.filterMap fun node => node.parent.map (node.name, ·)
 
 def Manifest.exported (manifest : Manifest) : Json :=
   .arr <| manifest.ordered.toArray.map fun o => Json.mkObj
-    [("cluster", Lean.toJson (o.cluster.map (·.name))), ("createdBy", (o.cluster.map creatorJson).getD .null),
+    [("cluster", Lean.toJson (o.cluster.map (·.name))),
+     ("parent", Lean.toJson (o.cluster.bind fun cluster => List.lookup cluster.name manifest.parents)),
      ("object", o.json), ("persistent", o.persistent), ("version", Lean.toJson o.origin)]
 
 namespace Migration
@@ -37,14 +36,12 @@ def withClaims (entry : Entry) : List Entry :=
   entry :: if entry.id.gvk.group == "apps" && entry.id.gvk.kind == "StatefulSet" then
     claimTemplates entry.cluster entry.id entry.json else []
 
-def creatorOf (item : Json) : Option (String × String × ObjectId) := do
-  let creator := item.getObjValD "createdBy"
-  return (← (item.getObjValAs? String "cluster").toOption, ← (creator.getObjValAs? String "cluster").toOption,
-    ← ObjectId.ofJson? (creator.getObjValD "object"))
+def parentOf (item : Json) : Option (String × String) := do
+  return (← (item.getObjValAs? String "cluster").toOption, ← (item.getObjValAs? String "parent").toOption)
 
 def stateOf (exported : Json) : Except String State := do
   let .arr items := exported | throw "expected a list of objects"
-  return State.created (creators := items.toList.filterMap creatorOf) <| items.toList.flatMap fun item =>
+  return State.nested (parents := (items.toList.filterMap parentOf).eraseDups) <| items.toList.flatMap fun item =>
     let object := item.getObjValD "object"
     match ObjectId.ofJson? object with
     | none => []
@@ -52,12 +49,8 @@ def stateOf (exported : Json) : Except String State := do
       withClaims { cluster := (item.getObjValAs? String "cluster").toOption, id, json := object, persistent := item.getObjValD "persistent" == Json.bool true
                    origin := (item.getObjValAs? String "version").toOption }
 
-def stateOfObjects (objects : List AnyObject) : State :=
-  let creators := (Bundle.clusters objects).filterMap fun cluster => do
-    let cluster ← cluster
-    let (parent, creator) ← cluster.creator
-    return (cluster.name, parent, creator)
-  State.created (creators := creators) <| objects.flatMap fun o => withClaims
+def stateOfObjects (objects : List AnyObject) (parents : List (String × String) := []) : State :=
+  State.nested (parents := parents) <| objects.flatMap fun o => withClaims
     { cluster := o.cluster.map (·.name), id := o.id, json := o.json, persistent := o.persistent
       transitions := o.transitions, prune := o.prune, origin := o.origin }
 
@@ -269,7 +262,7 @@ def Planned.report (planned : Planned) : String :=
     ++ String.join (planned.problems.map (s!"refused: {·}\n"))
 
 def Manifest.targets (manifest : Manifest) (resolved : List AnyObject := []) : List (Option Cluster) :=
-  match (manifest.clusters ++ resolved.filterMap (·.cluster)).eraseDups with
+  match (manifest.clusters.map (fun node => ({ name := node.name } : Cluster)) ++ resolved.filterMap (·.cluster)).eraseDups with
   | [] => [none]
   | clusters => clusters.map some
 
@@ -301,7 +294,7 @@ def Manifest.plan (manifest : Manifest) (owner : String) (connections : Connecti
     planned := { planned with notes := planned.notes ++ notes }
     for (cluster, kubeconfig) in reached do
       targets := targets ++ [(cluster.map (·.name), toString kubeconfig, some kubeconfig, ← kubeconfig.recordedCommit owner)]
-  let desired := Migration.stateOfObjects objects
+  let desired := Migration.stateOfObjects objects manifest.parents
   let mut used := []
   let mut checked := 0
   for (key, cluster, kubeconfig, commit) in targets do
@@ -331,13 +324,16 @@ def Manifest.plan (manifest : Manifest) (owner : String) (connections : Connecti
     let group := targets.filter (·.2.2.2 == some commit)
     let clusters := group.map (·.1)
     let within (state : Migration.State) := state.filter (clusters.contains ·.cluster)
-    let deployed ← IO.ofExcept (Migration.stateOf (← exportedAt repository commit owner))
+    let recorded ← IO.ofExcept (Migration.stateOf (← exportedAt repository commit owner))
+    let deployed := recorded.moved desired (declared.filterMap id)
     let undeclared := (deployed.filter fun entry => !declared.contains entry.cluster && !released.contains (entry.cluster.getD "")
       && (entry.owner.all fun owner => clusters.contains owner.1)).map ({ · with managed := false })
     let names := (undeclared.filterMap (·.cluster)).eraseDups
     released := released ++ names
     let comparison := Migration.compare manifest.acknowledged (within deployed ++ undeclared) (within desired)
-    let notes := names.map (s!"{·} is no longer in the manifest, so its objects are left as they are")
+    let left := names.filter fun name => !deployed.any (·.id == ⟨Migration.clusterKind, name, none⟩)
+    let notes := recorded.moves desired (declared.filterMap id)
+      ++ left.map (s!"{·} is no longer in the manifest, so its objects are left as they are")
     let comparison := { comparison with notes := comparison.notes ++ notes }
     planned := planned.add (group.map fun (_, cluster, _) => (cluster, s!"at {commit.take 12}")) comparison
     used := used ++ comparison.used

@@ -105,34 +105,32 @@ def liveCompared (desired : List Json) (acknowledged : List ObjectId := []) : Li
 #guard (Migration.generate {} (deployedWidget "example.com/v2beta1" "2.0.0" r#"{"size": "Small", "type": "spur"}"#)
     (stateOfObjects [Codegen.deployed "prod"])).toOption.map (·.describe) == some ["update Widget prod/gear"]
 
-def access : Reference (Secret Tests.Read.Access) "tenants" := .existing "tenant-a-kubeconfig"
-def capiCluster : Json := parse r#"{"apiVersion": "cluster.x-k8s.io/v1beta1", "kind": "Cluster", "metadata": {"name": "tenant-a", "namespace": "tenants"}}"#
-def tenantA : Cluster := .fromSecret "tenant-a" "mgmt" (access.key .value) (createdBy := ObjectId.ofJson? capiCluster)
 def tenants : Json := parse r#"{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "tenants"}}"#
 def tenantData : Json := parse r#"{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "data", "namespace": "db"}}"#
 
-def onCluster (cluster : Cluster) (object : Json) (persistent : Bool := false) : Json :=
-  Json.mkObj [("cluster", toJson cluster.name), ("createdBy", creatorJson cluster), ("object", object), ("persistent", persistent)]
+def onCluster (cluster : String) (object : Json) (parent : Option String := none) (persistent : Bool := false) : Json :=
+  Json.mkObj [("cluster", toJson cluster), ("parent", toJson parent), ("object", object), ("persistent", persistent)]
 
-def fleet (withCapi withTenant : Bool := true) : Json :=
-  .arr <| ((if withCapi then [onCluster "mgmt" tenants, onCluster "mgmt" capiCluster] else [onCluster "mgmt" tenants])
-    ++ if withTenant then [onCluster tenantA database, onCluster tenantA tenantData true] else []).toArray
+def fleet (parent : Option String := some "mgmt") (withTenant : Bool := true) : Json :=
+  .arr <| ([onCluster "mgmt" tenants] ++ if withTenant then
+    [onCluster "tenant-a" database parent, onCluster "tenant-a" tenantData parent true] else []).toArray
 
 def fleetPlan (desired : Json) (acknowledged : List ObjectId := []) : List String :=
-  match Migration.generate { acknowledged } ((stateOf (fleet)).toOption.getD []) ((stateOf desired).toOption.getD []) with
+  let desired := (stateOf desired).toOption.getD []
+  let deployed := ((stateOf (fleet)).toOption.getD []).moved desired (desired.filterMap (·.cluster)).eraseDups
+  match Migration.generate { acknowledged } deployed desired with
   | .ok plan => plan.describe
   | .error problems => problems.map ("refused: " ++ ·)
 
 #guard fleetPlan (fleet) == []
-#guard fleetPlan (fleet (withCapi := false) (withTenant := false)) ==
-  ["refused: removing Cluster tenants/tenant-a on mgmt deletes PersistentVolumeClaim db/data on tenant-a"]
-#guard fleetPlan (.arr #[]) ==
-  ["refused: removing Namespace tenants on mgmt deletes PersistentVolumeClaim db/data on tenant-a"]
-#guard fleetPlan (fleet (withCapi := false) (withTenant := false)) ((ObjectId.ofJson? tenantData).toList) ==
-  ["delete Cluster tenants/tenant-a on mgmt"]
-
-#guard fleetPlan (fleet (withCapi := false)) ((ObjectId.ofJson? tenantData).toList) ==
-  ["refused: Namespace db on tenant-a is still declared, but another removal deletes it",
-   "refused: PersistentVolumeClaim db/data on tenant-a is still declared, but another removal deletes it"]
+#guard fleetPlan (fleet (withTenant := false)) ==
+  ["refused: removing cluster tenant-a under mgmt deletes PersistentVolumeClaim db/data on tenant-a"]
+#guard fleetPlan (fleet (withTenant := false)) ((ObjectId.ofJson? tenantData).toList) == ["delete cluster tenant-a under mgmt"]
+#guard fleetPlan (fleet (parent := none)) == []
+#guard (((stateOf (fleet)).toOption.getD []).moves ((stateOf (fleet (parent := none))).toOption.getD []) ["mgmt", "tenant-a"]) ==
+  ["cluster tenant-a moves from under mgmt to the top level, so nothing on it is deleted"]
+#guard fleetPlan (fleet (parent := some "other")) == []
+#guard fleetPlan (.arr #[onCluster "tenant-a" database (some "mgmt"), onCluster "tenant-a" tenantData (some "mgmt") true]) ==
+  ["delete Namespace tenants on mgmt"]
 
 end Tests.Migration

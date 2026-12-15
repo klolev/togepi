@@ -54,17 +54,22 @@ instance : ToString Kubeconfig where
 
 inductive Connection where
   | supplied
-  | secret (cluster : String) (ns : Namespace) (name key : String) (createdBy : Option ObjectId)
+  | stored (ns : Namespace) (name key : String)
   deriving DecidableEq, Repr
 
 structure Cluster where
   name : String
-  connection : Connection := .supplied
   deriving DecidableEq, Repr
 
 instance : Coe String Cluster := ⟨fun name => { name }⟩
 
 instance : ToString Cluster := ⟨(·.name)⟩
+
+structure ClusterNode where
+  name : String
+  parent : Option String := none
+  connection : Connection := .supplied
+  deriving DecidableEq, Repr
 
 structure LiveObject where
   cluster : Cluster
@@ -167,31 +172,14 @@ def Bundle.undeclaredNamespaces (objects : List AnyObject) : List (Option Cluste
 def Bundle.unclustered (objects : List AnyObject) : List AnyObject :=
   if objects.any (·.cluster.isSome) then objects.filter (·.cluster.isNone) else []
 
-def Bundle.clashingClusters (objects : List AnyObject) : List String :=
-  let clusters := (objects.filterMap (·.cluster)).eraseDups
-  ((clusters.map (·.name)).filter fun name => clusters.countP (·.name == name) > 1).eraseDups
-
-def Cluster.parent? (cluster : Cluster) : Option String :=
-  match cluster.connection with
-  | .secret parent .. => some parent
-  | .supplied => none
-
-def Cluster.creator (cluster : Cluster) : Option (String × ObjectId) :=
-  match cluster.connection with
-  | .secret parent _ _ _ (some creator) => some (parent, creator)
-  | _ => none
-
-def Cluster.reachedThrough (clusters : List Cluster) (cluster : Cluster) : Nat → List String
-  | 0 => []
-  | fuel + 1 => match cluster.parent? with
-    | none => []
-    | some parent => parent :: match clusters.find? (·.name == parent) with
-      | some next => Cluster.reachedThrough clusters next fuel
-      | none => []
-
-def Bundle.circularClusters (objects : List AnyObject) : List String :=
-  let clusters := (objects.filterMap (·.cluster)).eraseDups
-  (clusters.filter fun cluster => (cluster.reachedThrough clusters (clusters.length + 1)).contains cluster.name).map (·.name)
+def Bundle.clusterProblems (clusters : List ClusterNode) (objects : List AnyObject) : List String :=
+  let nodes := clusters.eraseDups
+  ((nodes.map (·.name)).filter fun name => nodes.countP (·.name == name) > 1).eraseDups.map
+    (s!"cluster {·} is declared in more than one place or with different connections")
+  ++ ((objects.filterMap (·.cluster)).eraseDups.filter fun cluster => !nodes.any (·.name == cluster.name)).map
+    (s!"cluster {·} is only declared after a read: move the read inside its cluster block")
+  ++ (nodes.filter fun node => node.parent.isNone && node.connection != .supplied).map
+    (s!"cluster {·.name} reads its kubeconfig from a Secret, so it has to be nested in the cluster holding that Secret")
 
 def AnyObject.shape (o : AnyObject) : AnyObject :=
   { id := o.id, json := .null, exclusiveClaims := o.exclusiveClaims, declaredIn := o.declaredIn
@@ -206,27 +194,26 @@ def Bundle.podSecurityViolations (objects : List AnyObject) : List String :=
       | some level => o.podSecurity.filterMap fun (required, message) =>
         if required.rank ≤ level.rank then some s!"{o.id}: {message} (namespace {ns} enforces {level.name})" else none
 
-def Bundle.Consistent (objects : List AnyObject) : Prop :=
+def Bundle.Consistent (clusters : List ClusterNode) (objects : List AnyObject) : Prop :=
   (objects.map (·.key)).Nodup ∧ (objects.flatMap (·.claimKeys)).Nodup
     ∧ Bundle.undeclaredNamespaces objects = []
     ∧ (Bundle.declaredNamespaces objects).filter Namespace.builtin.contains = []
     ∧ objects.any (·.misplaced) = false
     ∧ (Bundle.unclustered objects).isEmpty = true
-    ∧ Bundle.clashingClusters objects = []
-    ∧ Bundle.circularClusters objects = []
+    ∧ Bundle.clusterProblems clusters objects = []
     ∧ Bundle.podSecurityViolations objects = []
     ∧ objects.flatMap (·.problems) = []
 
-instance : Decidable (Bundle.Consistent objects) := by unfold Bundle.Consistent; infer_instance
+instance : Decidable (Bundle.Consistent clusters objects) := by unfold Bundle.Consistent; infer_instance
 
-def Bundle.Valid (objects : List AnyObject) : Prop :=
-  Bundle.Consistent (objects.map AnyObject.shape)
+def Bundle.Valid (clusters : List ClusterNode) (objects : List AnyObject) : Prop :=
+  Bundle.Consistent clusters (objects.map AnyObject.shape)
 
 def clusterSuffix : Option String → String
   | none => ""
   | some cluster => s!" in {cluster}"
 
-def Bundle.problems (objects : List AnyObject) : List String :=
+def Bundle.problems (clusters : List ClusterNode) (objects : List AnyObject) : List String :=
   let keys := objects.map (·.key)
   let claims := objects.flatMap (·.claimKeys)
   let duplicate : Option String × ObjectId → String
@@ -246,8 +233,7 @@ def Bundle.problems (objects : List AnyObject) : List String :=
       let place := (o.id.ns.map (s!"in namespace {·}")).getD "cluster-scoped"
       s!"{o.id} is {place} but declared in namespace {o.declaredIn.getD ""}")
     ++ (Bundle.unclustered objects).map (s!"{·.id} is outside every cluster block, but other objects are in one")
-    ++ (Bundle.clashingClusters objects).map (s!"cluster {·} is declared more than once with different connections")
-    ++ (Bundle.circularClusters objects).map (s!"cluster {·} is reached through itself")
+    ++ Bundle.clusterProblems clusters objects
     ++ Bundle.podSecurityViolations objects
     ++ objects.flatMap (·.problems)
 
@@ -300,10 +286,10 @@ def Deferred.unresolved (lookup : LiveObject → Option Json) : Nat → List Def
     | some (_, nested) => Deferred.unresolved lookup fuel nested
     | none => [d]
 
-def Manifest.Valid (objects : List AnyObject) (deferred : List Deferred) : Prop :=
-  ∀ lookup fuel, Bundle.Valid (objects ++ Deferred.resolveAll lookup fuel deferred)
+def Manifest.Valid (clusters : List ClusterNode) (objects : List AnyObject) (deferred : List Deferred) : Prop :=
+  ∀ lookup fuel, Bundle.Valid clusters (objects ++ Deferred.resolveAll lookup fuel deferred)
 
-theorem Manifest.Valid.static (valid : Bundle.Valid objects) : Manifest.Valid objects [] := by
+theorem Manifest.Valid.static (valid : Bundle.Valid clusters objects) : Manifest.Valid clusters objects [] := by
   intro lookup fuel
   cases fuel <;> simpa [Deferred.resolveAll] using valid
 
@@ -389,21 +375,22 @@ meta def reduceSteps (objects : Expr) : MetaM Expr :=
     return .done (← mkAppM ``HAppend.hAppend #[declared, mkApp e.appFn!.appArg! nested]))
 
 structure Proving where
+  clusters : Expr
   static : Expr
   lint : Bool
 
 meta def Proving.goal (proving : Proving) (objects : Expr) : MetaM Expr := do
-  return mkApp (.const ``Bundle.Valid []) (← mkAppM ``HAppend.hAppend #[proving.static, objects])
+  return mkApp2 (.const ``Bundle.Valid []) proving.clusters (← mkAppM ``HAppend.hAppend #[proving.static, objects])
 
 meta def Proving.finish (proving : Proving) (unknowns : Array (Expr × Expr)) (objects : Expr) (top : Bool) : MetaM Expr := do
   let shapes ← closedShape unknowns (← mkAppM ``List.map #[.const ``AnyObject.shape [], objects])
   if proving.lint then
     let all ← mkAppM ``List.append #[← mkAppM ``List.map #[.const ``AnyObject.shape [], proving.static], shapes]
-    let problems ← evalProblems (mkApp (.const ``Bundle.problems []) all)
+    let problems ← evalProblems (mkApp2 (.const ``Bundle.problems []) proving.clusters all)
     unless problems.isEmpty do
       throwError "invalid bundle{if top then "" else " once its reads resolve"}:\n{String.intercalate "\n" problems}"
   let all ← mkAppM ``HAppend.hAppend #[proving.static, objects]
-  mkDecideProof (mkApp (.const ``Bundle.Consistent []) (← mkAppM ``List.map #[.const ``AnyObject.shape [], all]))
+  mkDecideProof (mkApp2 (.const ``Bundle.Consistent []) proving.clusters (← mkAppM ``List.map #[.const ``AnyObject.shape [], all]))
 
 meta def Proving.caseOption (proving : Proving) (objects major valueType : Expr)
     (branch : Expr → Option Expr → MetaM Expr) : MetaM Expr := do
@@ -443,10 +430,11 @@ meta partial def Proving.level (proving : Proving) (lookup : Expr) (unknowns : A
 elab "valid_manifest" : tactic => do
   let target ← instantiateMVars (← getMainTarget)
   if target.hasSyntheticSorry then return ← admitGoal (← getMainGoal)
+  let clusters := target.appFn!.appFn!.appArg!
   let static := target.appFn!.appArg!
   let deferred := target.appArg!
-  let lint := !(static.hasFVar || static.hasMVar || deferred.hasFVar || deferred.hasMVar)
-  let proving : Proving := ⟨static, lint⟩
+  let lint := !(clusters.hasFVar || clusters.hasMVar || static.hasFVar || static.hasMVar || deferred.hasFVar || deferred.hasMVar)
+  let proving : Proving := ⟨clusters, static, lint⟩
   let proof ← if (← listElements deferred).isEmpty then
       mkAppM ``Manifest.Valid.static #[← proving.finish #[] objectsNil true]
     else
@@ -460,8 +448,9 @@ elab "valid_manifest" : tactic => do
 structure Manifest where
   bundle : Bundle
   deferred : List Deferred := []
+  clusters : List ClusterNode := []
   acknowledged : List ObjectId := []
-  valid : Manifest.Valid bundle.objects deferred := by valid_manifest
+  valid : Manifest.Valid clusters bundle.objects deferred := by valid_manifest
 
 instance : ToJson Manifest where
   toJson m := toJson m.bundle
@@ -472,9 +461,6 @@ def Bundle.ordered (objects : List AnyObject) : List AnyObject :=
   objects.mergeSort fun a b => a.stage < b.stage || (a.stage == b.stage && a.id.applyPhase ≤ b.id.applyPhase)
 
 def Manifest.ordered (m : Manifest) : List AnyObject := Bundle.ordered m.bundle.objects
-
-def Manifest.clusters (manifest : Manifest) : List Cluster :=
-  ((manifest.bundle.objects.map (·.cluster)) ++ manifest.deferred.map (·.cluster)).filterMap id |>.eraseDups
 
 def Manifest.toYaml (m : Manifest) : String :=
   let reads := (m.deferred.flatMap (·.read.reads)).eraseDups.map (s!"# reads {·} when applied\n")

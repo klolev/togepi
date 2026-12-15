@@ -321,7 +321,10 @@ def connectionsFile : System.FilePath := "togepi.clusters.yaml"
 structure Connections where
   supplied : List (String × Kubeconfig) := []
   context : Option String := none
-  clusters : List Cluster := []
+  clusters : List ClusterNode := []
+
+def Connections.node (connections : Connections) (cluster : Cluster) : ClusterNode :=
+  (connections.clusters.find? (·.name == cluster.name)).getD { name := cluster.name }
 
 def Connections.load (context : Option String) : IO Connections := do
   let path := ((← IO.getEnv "TOGEPI_CLUSTERS").map System.FilePath.mk).getD connectionsFile
@@ -340,23 +343,23 @@ where
   through : Option Cluster → Nat → IO (Option Kubeconfig)
   | none, _ => return some { context := connections.context }
   | some cluster, 0 => throw <| .userError s!"cluster {cluster} is reached through itself"
-  | some cluster, fuel + 1 => match cluster.connection with
-    | .supplied => match connections.supplied.lookup cluster.name with
+  | some cluster, fuel + 1 => match connections.node cluster with
+    | { connection := .supplied, .. } => match connections.supplied.lookup cluster.name with
       | some kubeconfig => return some kubeconfig
       | none => throw <| .userError s!"there is no connection for cluster {cluster}: add it to {connectionsFile}"
-    | .secret parent ns name key _ => do
-      let some via ← through (some ((connections.clusters.find? (·.name == parent)).getD { name := parent })) fuel
-        | return none
+    | { parent := none, .. } => throw <| .userError s!"cluster {cluster} reads its kubeconfig from a Secret but isn't nested in a cluster"
+    | { parent := some parent, connection := .stored ns name key, .. } => do
+      let some via ← through (some parent) fuel | return none
       let some secret ← via.fetch ⟨⟨"", "v1", "Secret"⟩, name, some ns⟩ | return none
       let some encoded := ((secret.getObjValD "data").getObjValAs? String key).toOption | return none
       let some contents := (base64Decode encoded).bind String.fromUTF8?
         | throw <| .userError s!"Secret {ns}/{name} in {parent} doesn't hold a kubeconfig under {key}"
       return some { name := cluster.name, contents }
 
-def Connections.waitingFor (cluster : Cluster) : String :=
-  match cluster.connection with
-  | .secret parent ns name key _ => s!"Secret {ns}/{name} key {key} in {parent} to reach {cluster}"
-  | .supplied => s!"a connection to {cluster}"
+def Connections.waitingFor (connections : Connections) (cluster : Cluster) : String :=
+  match connections.node cluster with
+  | { parent := some parent, connection := .stored ns name key, .. } => s!"Secret {ns}/{name} key {key} in {parent} to reach {cluster}"
+  | _ => s!"a connection to {cluster}"
 
 def Kubeconfig.uid (cluster : Kubeconfig) : IO String :=
   return (← cluster.run #["get", "namespace", "kube-system", "--output", "jsonpath={.metadata.uid}"]).trimAscii.toString
@@ -365,13 +368,12 @@ def Connections.reachAll (connections : Connections) (clusters : List (Option Cl
     IO (List (Option Cluster × Kubeconfig) × List String) := do
   if connections.context.isSome && clusters.any (·.isSome) then
     throw <| .userError "--context only applies to manifests without cluster blocks"
-  let connections := { connections with clusters := (connections.clusters ++ clusters.filterMap id).eraseDups }
   let mut reached := []
   let mut unreachable := []
   let mut seen : List (String × String) := []
   for cluster in clusters do
     let some kubeconfig ← connections.reach cluster
-      | unreachable := unreachable ++ cluster.toList.map Connections.waitingFor; continue
+      | unreachable := unreachable ++ cluster.toList.map connections.waitingFor; continue
     let kubeconfig ← kubeconfig.materialize
     if let some cluster := cluster then
       let uid ← kubeconfig.uid
@@ -581,7 +583,7 @@ def Manifest.apply (manifest : Manifest) (owner : String) (connections : Connect
       first := false
     else
       unreachable := (Bundle.clusters fresh).filterMap fun cluster =>
-        cluster.filter (!reaching.contains ·.name) |>.map Connections.waitingFor
+        cluster.filter (!reaching.contains ·.name) |>.map connections.waitingFor
     let waiting := resolution.waiting ++ unreachable
     if waiting.isEmpty then break
     if (← IO.monoMsNow) - started > waitLimit then
