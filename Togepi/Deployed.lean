@@ -163,8 +163,6 @@ def Repository.current : IO (Option Repository) := do
   let status ← git #["status", "--porcelain"]
   return some ⟨root, ← git #["rev-parse", "--show-prefix"], head, status.isEmpty⟩
 
-def deployedRef (commit : String) : String := s!"refs/togepi/deployed/{commit}"
-
 def recordName (owner : String) : String := s!"togepi-deployed-{owner.toLower.map fun c => if c == '_' then '-' else c}"
 
 def Kubeconfig.query (cluster : Kubeconfig) (args : Array String) : IO String := do
@@ -196,24 +194,6 @@ def Kubeconfig.record (cluster : Kubeconfig) (owner commit : String) : IO Unit :
     , ("data", Json.mkObj [("manifest", toJson owner), ("commit", toJson commit), ("cluster", toJson (cluster.name.getD ""))]) ]
   discard <| (← cluster.materialize).run ("apply" :: "--force-conflicts" :: serverSideArgs).toArray (Json.toYamlDocuments [record])
 
-def remote : IO (Option String) := do
-  if let some upstream ← gitOutput #["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"] then
-    if let some name := (upstream.splitOn "/").head? then return some name
-  match ((← gitOutput #["remote"]).getD "").splitOn "\n" |>.filter (!·.isEmpty) with
-  | [only] => return some only
-  | _ => return none
-
-def fetchDeployed : IO Unit := do
-  let some remote ← remote | return
-  discard <| gitOutput #["fetch", "--quiet", remote, "+refs/togepi/deployed/*:refs/togepi/deployed/*"]
-
-def keepDeployed (commit : String) : IO Unit := do
-  let ref := deployedRef commit
-  discard <| git #["update-ref", ref, commit]
-  let some remote ← remote | return
-  if (← gitOutput #["push", "--quiet", remote, s!"+{ref}:{ref}"]).isNone then
-    IO.eprintln s!"togepi: warning: couldn't push {ref} to {remote}; other clones can't plan against this deploy until it's pushed"
-
 def available (commit : String) : IO Bool :=
   return (← gitOutput #["cat-file", "-e", s!"{commit}^\{commit}"]).isSome
 
@@ -243,7 +223,22 @@ def exportedAt (repository : Repository) (commit owner : String) : IO Json := do
   IO.FS.writeFile exported output.stdout
   return json
 
+def Migration.compareRecorded (acknowledged : List ObjectId) (recorded desired : Migration.State) (clusters : List (Option String)) :
+    Migration.Comparison :=
+  open Migration in
+  let declared := clusters.filterMap id
+  let within (state : State) := state.filter (clusters.contains ·.cluster)
+  let deployed := recorded.moved desired declared
+  let undeclared := (deployed.filter fun entry => !(entry.cluster.all declared.contains)
+    && (entry.owner.all fun owner => clusters.contains owner.1)).map ({ · with managed := false })
+  let comparison := compare acknowledged (within deployed ++ undeclared) (within desired)
+  let left := (undeclared.filterMap (·.cluster)).eraseDups.filter fun name =>
+    !deployed.any (·.id == ⟨clusterKind, name, none⟩)
+  let notes := recorded.moves desired declared ++ left.map (s!"{·} is no longer in the manifest, so its objects are left as they are")
+  { comparison with notes := comparison.notes ++ notes }
+
 structure Planned where
+  between : Option String := none
   compared : List (String × String) := []
   steps : List String := []
   replaced : List Migration.Key := []
@@ -251,13 +246,17 @@ structure Planned where
   problems : List String := []
 
 def Planned.add (planned : Planned) (compared : List (String × String)) (comparison : Migration.Comparison) : Planned :=
-  { compared := planned.compared ++ compared, steps := planned.steps ++ comparison.steps
+  { planned with
+    compared := planned.compared ++ compared, steps := planned.steps ++ comparison.steps
     replaced := planned.replaced ++ comparison.replaced, notes := planned.notes ++ comparison.notes
     problems := planned.problems ++ comparison.problems }
 
 def Planned.report (planned : Planned) : String :=
   let compared := planned.compared.map fun (cluster, deployed) => s!"{cluster} {deployed}"
-  (if compared.isEmpty then "" else s!"compared with what's deployed: {", ".intercalate compared}\n")
+  (match planned.between with
+    | some between => s!"comparing {between}\n"
+      ++ if planned.steps.isEmpty && planned.notes.isEmpty && planned.problems.isEmpty then "no changes\n" else ""
+    | none => if compared.isEmpty then "" else s!"compared with what's deployed: {", ".intercalate compared}\n")
     ++ String.join (planned.steps.map (s!"{·}\n")) ++ String.join (planned.notes.map (s!"note: {·}\n"))
     ++ String.join (planned.problems.map (s!"refused: {·}\n"))
 
@@ -287,7 +286,6 @@ def Manifest.plan (manifest : Manifest) (owner : String) (connections : Connecti
   else
     let resolution ← manifest.resolve connections
     let (reached, unreachable) ← connections.reachAll (manifest.targets resolution.objects)
-    fetchDeployed
     objects := Bundle.ordered resolution.objects
     let notes := unreachable.map (s!"waiting for {·}, so that cluster isn't planned")
       ++ resolution.waiting.map (s!"waiting for {·}, so what depends on it isn't planned")
@@ -300,7 +298,7 @@ def Manifest.plan (manifest : Manifest) (owner : String) (connections : Connecti
     let recorded := targets.filterMap fun (_, cluster, _, commit) => commit.map fun commit =>
       s!"{cluster} records {if commit.isEmpty then "uncommitted changes" else (commit.take 12).toString}"
     return { planned with problems := planned.problems ++
-      [s!"{", ".intercalate recorded}: the last apply didn't finish recording, so plan and apply with --against <revision>"] }
+      [s!"{", ".intercalate recorded}: the last apply didn't finish recording, so apply with --against <revision>"] }
   let mut used := []
   let mut checked := 0
   for (key, cluster, kubeconfig, commit) in targets do
@@ -316,30 +314,19 @@ def Manifest.plan (manifest : Manifest) (owner : String) (connections : Connecti
       let reason := if commit.isNone then "has no record of the commit it runs" else "was last applied from uncommitted changes"
       planned := planned.add [(cluster, "from its live objects")] { comparison with notes :=
         s!"{cluster} {reason}, so deletions are checked against its live objects but changes aren't: \
-           plan with --against <revision> if you know what it runs" :: comparison.notes }
+           apply with --against <revision> if you know what it runs" :: comparison.notes }
       used := used ++ comparison.used
       checked := checked + 1
     | some commit, _ => unless ← available commit do
       planned := { planned with problems := planned.problems ++
-        [s!"{cluster} runs {commit.take 12}, which isn't in this repository: fetch it, or plan with --against"] }
+        [s!"{cluster} runs {commit.take 12}, which isn't in this repository: fetch it, or apply with --against <revision>"] }
     | none, none => pure ()
   if let some commit := recordings.head? then
     if !commit.isEmpty && (← available commit) then
       let group := targets.filter (·.2.2.2 == some commit)
-      let clusters := group.map (·.1)
-      let declared := (targets.map (·.1)).filterMap id
-      let within (state : Migration.State) := state.filter (clusters.contains ·.cluster)
       let recorded ← IO.ofExcept (Migration.stateOf (← exportedAt repository commit owner))
-      let deployed := recorded.moved desired declared
-      let undeclared := (deployed.filter fun entry => !(entry.cluster.all declared.contains)
-        && (entry.owner.all fun owner => clusters.contains owner.1)).map ({ · with managed := false })
-      let comparison := Migration.compare manifest.acknowledged (within deployed ++ undeclared) (within desired)
-      let left := (undeclared.filterMap (·.cluster)).eraseDups.filter fun name =>
-        !deployed.any (·.id == ⟨Migration.clusterKind, name, none⟩)
-      let notes := recorded.moves desired declared
-        ++ left.map (s!"{·} is no longer in the manifest, so its objects are left as they are")
-      planned := planned.add (group.map fun (_, cluster, _) => (cluster, s!"at {commit.take 12}"))
-        { comparison with notes := comparison.notes ++ notes }
+      let comparison := Migration.compareRecorded manifest.acknowledged recorded desired (group.map (·.1))
+      planned := planned.add (group.map fun (_, cluster, _) => (cluster, s!"at {commit.take 12}")) comparison
       used := used ++ comparison.used
       checked := checked + group.length
   if checked == targets.length then
@@ -359,8 +346,41 @@ def Manifest.deploy (manifest : Manifest) (owner : String) (connections : Connec
   let connections := manifest.connect connections
   let (reached, _) ← connections.reachAll (manifest.targets (← manifest.resolve connections).objects)
   for (_, cluster) in reached do cluster.record owner commit
-  if repository.clean then keepDeployed commit
-  else IO.println "the working tree has uncommitted changes, so the next plan can't check against this apply"
+  unless repository.clean do IO.println "the working tree has uncommitted changes, so the next plan can't check against this apply"
   return output
+
+def revision (name : String) : IO String := do
+  let some commit ← gitOutput #["rev-parse", "--verify", "--quiet", s!"{name}^\{commit}"]
+    | throw <| .userError s!"{name} isn't a commit in this repository"
+  return commit
+
+def revisions (named : List String) : IO (String × Option String) := do
+  let orHead (name : String) := if name.isEmpty then "HEAD" else name
+  match named with
+  | [] => return (← revision "HEAD", none)
+  | [range] => match range.splitOn "..." with
+    | [base, tip] =>
+      let some merged ← gitOutput #["merge-base", ← revision (orHead base), ← revision (orHead tip)]
+        | throw <| .userError s!"{orHead base} and {orHead tip} share no history"
+      return (merged, some (← revision (orHead tip)))
+    | _ => match range.splitOn ".." with
+      | [base, tip] => return (← revision (orHead base), some (← revision (orHead tip)))
+      | _ => return (← revision range, none)
+  | [base, tip] => return (← revision base, some (← revision tip))
+  | _ => throw <| .userError "plan compares at most two revisions"
+
+def Manifest.planBetween (manifest : Manifest) (owner : String) (named : List String) : IO Planned := do
+  let some repository ← Repository.current
+    | throw <| .userError "this project isn't committed to git, so there is nothing to compare with"
+  let (base, tip) ← revisions named
+  let recorded ← IO.ofExcept (Migration.stateOf (← exportedAt repository base owner))
+  let (desired, described, notes) ← match tip with
+    | some tip => pure ((← IO.ofExcept (Migration.stateOf (← exportedAt repository tip owner))), tip.take 12 |>.toString, [])
+    | none => pure (Migration.stateOfObjects manifest.ordered manifest.parents, "the working tree",
+        if manifest.deferred.isEmpty then [] else
+          [s!"what this manifest declares after reading {", ".intercalate manifest.unplanned} isn't planned"])
+  let clusters := (desired.map (·.cluster) ++ (recorded.filter (·.cluster.isNone)).map (·.cluster)).eraseDups
+  let comparison := Migration.compareRecorded manifest.acknowledged recorded desired clusters
+  return ({ between := s!"{base.take 12} with {described}", notes } : Planned).add [] comparison
 
 end Togepi

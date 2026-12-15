@@ -5,7 +5,7 @@ import Togepi.Deployed
 open Lean Togepi
 
 def usage : String :=
-  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies> <manifest>...\n                                  drop kept CRD versions that no cluster of those manifests runs\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest>          compare a Manifest with what each of its clusters runs\n  togepi diff <manifest>          show what apply would change in each cluster\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply reach named clusters through togepi.clusters.yaml (or $TOGEPI_CLUSTERS), which maps names to a context and kubeconfig:\n  prod:\n    context: prod-admin\n    kubeconfig: /path/to/kubeconfig\nmanifests without cluster blocks use the current context, or --context <name>\nplan and apply take --against <revision> to compare with that revision instead of each cluster's record"
+  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies> <manifest>...\n                                  drop kept CRD versions that no cluster of those manifests runs\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest> [<revisions>]\n                                  show what a change does, like git diff: no revision compares the working tree with HEAD,\n                                  <rev> the working tree with rev, <a> <b> or <a>..<b> two commits, <a>...<b> b with where it\n                                  branched from a; --deployed compares the working tree with what each cluster runs\n  togepi diff <manifest>          show what apply would change in each cluster\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply reach named clusters through togepi.clusters.yaml (or $TOGEPI_CLUSTERS), which maps names to a context and kubeconfig:\n  prod:\n    context: prod-admin\n    kubeconfig: /path/to/kubeconfig\nmanifests without cluster blocks use the current context, or --context <name>\napply checks against what each cluster records, or with --against <revision> against that revision"
 
 def libraryName (project : String) : String :=
   String.join <| (project.splitOn "-").map fun part => part.capitalize
@@ -86,10 +86,17 @@ unsafe def exportManifest (name : String) : IO UInt32 := reporting do
 unsafe def exportJson (name : String) : IO UInt32 := reporting do
   IO.println (← load Manifest ``Manifest name.toName).exported.compress
 
-unsafe def planManifest (name : String) (context against : Option String) : IO UInt32 := do
+unsafe def planManifest (name : String) (flags : List String) : IO UInt32 := do
+  if flags.any (·.startsWith "--") && !flags.head?.any (· == "--deployed") then
+    IO.eprintln usage
+    return 1
   let mut refused := false
   try
-    let planned ← (← load Manifest ``Manifest name.toName).plan name (← Connections.load context) against
+    let manifest ← load Manifest ``Manifest name.toName
+    let planned ← match flags with
+      | ["--deployed"] => do manifest.plan name (← Connections.load none) none
+      | ["--deployed", "--context", context] => do manifest.plan name (← Connections.load (some context)) none
+      | revisions => manifest.planBetween name revisions
     IO.print planned.report
     refused := !planned.problems.isEmpty
   catch e =>
@@ -136,7 +143,6 @@ unsafe def prune (name : String) (manifests : List String) : IO UInt32 := report
     throw <| .userError "nothing is recorded as deployed on those clusters, so pruning would remove every kept version"
   if let some (record, _) := records.find? (·.2.isEmpty) then
     throw <| .userError s!"{record} was applied from uncommitted changes, so togepi can't tell which versions it runs"
-  fetchDeployed
   let used ← records.flatMapM fun (record, commit) => do
     unless ← available commit do
       throw <| .userError s!"{record} names {commit.take 12}, which isn't in this repository: fetch it first"
@@ -172,9 +178,7 @@ unsafe def main : List String → IO UInt32
   | ["export", name, "--json"] => exportJson name
   | ["diff", name] => reconcile Manifest.diff name
   | ["diff", name, "--context", context] => reconcile Manifest.diff name context
-  | "plan" :: name :: flags => match options flags with
-    | some (context, against) => planManifest name context against
-    | none => do IO.eprintln usage; return 1
+  | "plan" :: name :: flags => planManifest name flags
   | "apply" :: name :: flags => match options flags with
     | some (context, against) => reconcile (fun manifest owner context => manifest.deploy owner context against) name context
     | none => do IO.eprintln usage; return 1
