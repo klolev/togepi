@@ -11,10 +11,15 @@ open Lean (Json toJson)
 
 namespace Togepi
 
+def creatorJson (cluster : Cluster) : Json :=
+  match cluster.creator with
+  | some (parent, creator) => Json.mkObj [("cluster", Lean.toJson parent), ("object", creator.stub)]
+  | none => .null
+
 def Manifest.exported (manifest : Manifest) : Json :=
   .arr <| manifest.ordered.toArray.map fun o => Json.mkObj
-    [("cluster", Lean.toJson (o.cluster.map (·.name))), ("object", o.json), ("persistent", o.persistent),
-     ("version", Lean.toJson o.origin)]
+    [("cluster", Lean.toJson (o.cluster.map (·.name))), ("createdBy", (o.cluster.map creatorJson).getD .null),
+     ("object", o.json), ("persistent", o.persistent), ("version", Lean.toJson o.origin)]
 
 namespace Migration
 
@@ -25,16 +30,21 @@ def claimTemplates (cluster : Option String) (id : ObjectId) (statefulSet : Json
   | .arr templates => templates.toList.filterMap fun template => do
     let name ← ((template.getObjValD "metadata").getObjValAs? String "name").toOption
     return { cluster, id := ⟨⟨"", "v1", "PersistentVolumeClaim"⟩, s!"{name}-{id.name}-*", id.ns⟩, json := template,
-             persistent := true, managed := false, owner := if deleted then some id else none }
+             persistent := true, managed := false, owner := if deleted then some (cluster, id.unversioned) else none }
   | _ => []
 
 def withClaims (entry : Entry) : List Entry :=
   entry :: if entry.id.gvk.group == "apps" && entry.id.gvk.kind == "StatefulSet" then
     claimTemplates entry.cluster entry.id entry.json else []
 
+def creatorOf (item : Json) : Option (String × String × ObjectId) := do
+  let creator := item.getObjValD "createdBy"
+  return (← (item.getObjValAs? String "cluster").toOption, ← (creator.getObjValAs? String "cluster").toOption,
+    ← ObjectId.ofJson? (creator.getObjValD "object"))
+
 def stateOf (exported : Json) : Except String State := do
   let .arr items := exported | throw "expected a list of objects"
-  return items.toList.flatMap fun item =>
+  return State.created (creators := items.toList.filterMap creatorOf) <| items.toList.flatMap fun item =>
     let object := item.getObjValD "object"
     match ObjectId.ofJson? object with
     | none => []
@@ -43,7 +53,11 @@ def stateOf (exported : Json) : Except String State := do
                    origin := (item.getObjValAs? String "version").toOption }
 
 def stateOfObjects (objects : List AnyObject) : State :=
-  objects.flatMap fun o => withClaims
+  let creators := (Bundle.clusters objects).filterMap fun cluster => do
+    let cluster ← cluster
+    let (parent, creator) ← cluster.creator
+    return (cluster.name, parent, creator)
+  State.created (creators := creators) <| objects.flatMap fun o => withClaims
     { cluster := o.cluster.map (·.name), id := o.id, json := o.json, persistent := o.persistent
       transitions := o.transitions, prune := o.prune, origin := o.origin }
 
@@ -54,7 +68,7 @@ def stateOfLive (cluster : Option String) (owner : String) (live : List Json) (d
       if ownerOf? object != some owner || !appliedByTogepi object then [] else
       match desired.lookup (cluster, id.unversioned) with
       | some _ => desired.filter fun entry =>
-          entry.key == (cluster, id.unversioned) || (entry.cluster == cluster && entry.owner.any (·.sameObject id))
+          entry.key == (cluster, id.unversioned) || entry.owner == some (cluster, id.unversioned)
       | none => withClaims { cluster, id, json := object
                              persistent := id.gvk.group == "" && id.gvk.kind == "PersistentVolumeClaim" }
 
@@ -310,13 +324,21 @@ def Manifest.plan (manifest : Manifest) (owner : String) (connections : Connecti
       planned := { planned with problems := planned.problems ++
         [s!"{cluster} runs {commit.take 12}, which isn't in this repository: fetch it, or plan with --against"] }
     | none, none => pure ()
+  let declared := targets.map (·.1)
+  let mut released : List String := []
   for commit in (targets.filterMap (·.2.2.2)).eraseDups do
     if commit.isEmpty || !(← available commit) then continue
     let group := targets.filter (·.2.2.2 == some commit)
     let clusters := group.map (·.1)
     let within (state : Migration.State) := state.filter (clusters.contains ·.cluster)
     let deployed ← IO.ofExcept (Migration.stateOf (← exportedAt repository commit owner))
-    let comparison := Migration.compare manifest.acknowledged (within deployed) (within desired)
+    let undeclared := (deployed.filter fun entry => !declared.contains entry.cluster && !released.contains (entry.cluster.getD "")
+      && (entry.owner.all fun owner => clusters.contains owner.1)).map ({ · with managed := false })
+    let names := (undeclared.filterMap (·.cluster)).eraseDups
+    released := released ++ names
+    let comparison := Migration.compare manifest.acknowledged (within deployed ++ undeclared) (within desired)
+    let notes := names.map (s!"{·} is no longer in the manifest, so its objects are left as they are")
+    let comparison := { comparison with notes := comparison.notes ++ notes }
     planned := planned.add (group.map fun (_, cluster, _) => (cluster, s!"at {commit.take 12}")) comparison
     used := used ++ comparison.used
     checked := checked + group.length

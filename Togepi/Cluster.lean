@@ -344,7 +344,7 @@ where
     | .supplied => match connections.supplied.lookup cluster.name with
       | some kubeconfig => return some kubeconfig
       | none => throw <| .userError s!"there is no connection for cluster {cluster}: add it to {connectionsFile}"
-    | .secret parent ns name key => do
+    | .secret parent ns name key _ => do
       let some via ← through (some ((connections.clusters.find? (·.name == parent)).getD { name := parent })) fuel
         | return none
       let some secret ← via.fetch ⟨⟨"", "v1", "Secret"⟩, name, some ns⟩ | return none
@@ -355,7 +355,7 @@ where
 
 def Connections.waitingFor (cluster : Cluster) : String :=
   match cluster.connection with
-  | .secret parent ns name key => s!"Secret {ns}/{name} key {key} in {parent} to reach {cluster}"
+  | .secret parent ns name key _ => s!"Secret {ns}/{name} key {key} in {parent} to reach {cluster}"
   | .supplied => s!"a connection to {cluster}"
 
 def Kubeconfig.uid (cluster : Kubeconfig) : IO String :=

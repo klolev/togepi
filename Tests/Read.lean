@@ -18,7 +18,7 @@ def rookNode : Reference (Secret CsiKeys) "rook-ceph" := .existing "rook-csi-rbd
 def tenantAccess : Reference (Secret Access) "tenants" := .existing "tenant-a-kubeconfig"
 def tenantA : Cluster := .fromSecret "tenant-a" mgmt (tenantAccess.key .value)
 
-#guard tenantA == { name := "tenant-a", connection := .secret "mgmt" "tenants" "tenant-a-kubeconfig" "value" }
+#guard tenantA == { name := "tenant-a", connection := .secret "mgmt" "tenants" "tenant-a-kubeconfig" "value" none }
 
 def secretJson (pairs : List (String × String)) : Json :=
   Json.mkObj [("data", Json.mkObj (pairs.map fun (key, value) => (key, toJson (base64 value.toUTF8))))]

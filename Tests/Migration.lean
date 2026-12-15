@@ -1,5 +1,6 @@
 import Togepi.Deployed
 import Tests.Codegen
+import Tests.Read
 open Lean Togepi Togepi.Migration
 
 namespace Tests.Migration
@@ -97,12 +98,41 @@ def liveCompared (desired : List Json) (acknowledged : List ObjectId := []) : Li
 #guard (stateOfLive none "Tests.lab" live []).map (·.id.name) == ["database", "data"]
 #guard liveCompared [live[0]!, live[1]!] == []
 #guard liveCompared [live[0]!] == ["removing PersistentVolumeClaim database/data deletes PersistentVolumeClaim database/data"]
-#guard liveCompared [] == ["removing Namespace database deletes PersistentVolumeClaim database/data",
-  "removing PersistentVolumeClaim database/data deletes PersistentVolumeClaim database/data"]
+#guard liveCompared [] == ["removing Namespace database deletes PersistentVolumeClaim database/data"]
 #guard liveCompared [] ((ObjectId.ofJson? live[1]!).toList) == ["delete Namespace database"]
 
 #guard typedPlan [] [] == []
 #guard (Migration.generate {} (deployedWidget "example.com/v2beta1" "2.0.0" r#"{"size": "Small", "type": "spur"}"#)
     (stateOfObjects [Codegen.deployed "prod"])).toOption.map (·.describe) == some ["update Widget prod/gear"]
+
+def access : Reference (Secret Tests.Read.Access) "tenants" := .existing "tenant-a-kubeconfig"
+def capiCluster : Json := parse r#"{"apiVersion": "cluster.x-k8s.io/v1beta1", "kind": "Cluster", "metadata": {"name": "tenant-a", "namespace": "tenants"}}"#
+def tenantA : Cluster := .fromSecret "tenant-a" "mgmt" (access.key .value) (createdBy := ObjectId.ofJson? capiCluster)
+def tenants : Json := parse r#"{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "tenants"}}"#
+def tenantData : Json := parse r#"{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "data", "namespace": "db"}}"#
+
+def onCluster (cluster : Cluster) (object : Json) (persistent : Bool := false) : Json :=
+  Json.mkObj [("cluster", toJson cluster.name), ("createdBy", creatorJson cluster), ("object", object), ("persistent", persistent)]
+
+def fleet (withCapi withTenant : Bool := true) : Json :=
+  .arr <| ((if withCapi then [onCluster "mgmt" tenants, onCluster "mgmt" capiCluster] else [onCluster "mgmt" tenants])
+    ++ if withTenant then [onCluster tenantA database, onCluster tenantA tenantData true] else []).toArray
+
+def fleetPlan (desired : Json) (acknowledged : List ObjectId := []) : List String :=
+  match Migration.generate { acknowledged } ((stateOf (fleet)).toOption.getD []) ((stateOf desired).toOption.getD []) with
+  | .ok plan => plan.describe
+  | .error problems => problems.map ("refused: " ++ ·)
+
+#guard fleetPlan (fleet) == []
+#guard fleetPlan (fleet (withCapi := false) (withTenant := false)) ==
+  ["refused: removing Cluster tenants/tenant-a on mgmt deletes PersistentVolumeClaim db/data on tenant-a"]
+#guard fleetPlan (.arr #[]) ==
+  ["refused: removing Namespace tenants on mgmt deletes PersistentVolumeClaim db/data on tenant-a"]
+#guard fleetPlan (fleet (withCapi := false) (withTenant := false)) ((ObjectId.ofJson? tenantData).toList) ==
+  ["delete Cluster tenants/tenant-a on mgmt"]
+
+#guard fleetPlan (fleet (withCapi := false)) ((ObjectId.ofJson? tenantData).toList) ==
+  ["refused: Namespace db on tenant-a is still declared, but another removal deletes it",
+   "refused: PersistentVolumeClaim db/data on tenant-a is still declared, but another removal deletes it"]
 
 end Tests.Migration

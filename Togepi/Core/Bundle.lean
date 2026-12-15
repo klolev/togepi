@@ -54,7 +54,7 @@ instance : ToString Kubeconfig where
 
 inductive Connection where
   | supplied
-  | secret (cluster : String) (ns : Namespace) (name key : String)
+  | secret (cluster : String) (ns : Namespace) (name key : String) (createdBy : Option ObjectId)
   deriving DecidableEq, Repr
 
 structure Cluster where
@@ -175,6 +175,11 @@ def Cluster.parent? (cluster : Cluster) : Option String :=
   match cluster.connection with
   | .secret parent .. => some parent
   | .supplied => none
+
+def Cluster.creator (cluster : Cluster) : Option (String × ObjectId) :=
+  match cluster.connection with
+  | .secret parent _ _ _ (some creator) => some (parent, creator)
+  | _ => none
 
 def Cluster.reachedThrough (clusters : List Cluster) (cluster : Cluster) : Nat → List String
   | 0 => []
