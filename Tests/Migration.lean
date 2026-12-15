@@ -142,6 +142,8 @@ def liveCompared (desired : List Json) (acknowledged : List ObjectId := []) : Li
 #guard liveCompared [live[0]!] == ["removing PersistentVolumeClaim database/data deletes PersistentVolumeClaim database/data"]
 #guard liveCompared [] == ["removing Namespace database deletes PersistentVolumeClaim database/data"]
 #guard liveCompared [] ((ObjectId.ofJson? live[1]!).toList) == ["delete Namespace database"]
+#guard (compare ((ObjectId.ofJson? live[1]!).toList) (stateOfLive none "Tests.lab" live []) []).removed.map (·.2.name) ==
+  ["database", "data"]
 
 #guard typedPlan [] [] == []
 #guard (Migration.generate {} (deployedWidget "example.com/v2beta1" "2.0.0" r#"{"size": "Small", "type": "spur"}"#)

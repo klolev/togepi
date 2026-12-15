@@ -55,6 +55,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MANIFEST: ${{ matrix.manifest }}
           REPOSITORY: ${{ github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
           marker="<!-- togepi plan $MANIFEST -->"
@@ -71,6 +72,11 @@ jobs:
               echo "$fence"
             fi
           } > comment.md
+          cat comment.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ]; then
+            echo "pull requests from forks can't comment, so the plan is in the job summary"
+            exit 0
+          fi
           existing=$(gh api --paginate "repos/$REPOSITORY/issues/$PULL_REQUEST/comments" \
             --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n 1)
           if [ -n "$existing" ]; then

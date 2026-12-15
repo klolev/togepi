@@ -166,6 +166,7 @@ structure Comparison where
   notes : List String := []
   problems : List String := []
   used : List ObjectId := []
+  removed : List Key := []
 
 def compare (acknowledged : List ObjectId) (deployed desired : State) : Comparison :=
   let prepared := prepare acknowledged deployed desired
@@ -175,7 +176,11 @@ def compare (acknowledged : List ObjectId) (deployed desired : State) : Comparis
     let claims := (plan.replaced.filter (changedClaims prepared.deployed desired)).map fun key =>
       s!"{key.2} keeps its existing claims, which don't pick up the new volumeClaimTemplates: resize them separately"
     { steps := plan.steps.toList.map fun ⟨_, _, step⟩ => Change.ofStep step, replaced := plan.replaced, notes := prepared.notes ++ claims, problems := prepared.problems
-      used := plan.removed.flatMap (fun key => (prepared.deployed.cascade key).map (·.id)) ++ prepared.dropped }
+      used := plan.removed.flatMap (fun key => (prepared.deployed.cascade key).map (·.id)) ++ prepared.dropped
+      removed := plan.removed.flatMap (fun key => (prepared.deployed.cascade key).map (·.key))
+        ++ plan.steps.toList.filterMap fun ⟨_, _, step⟩ => match step with
+          | .orphan key .. => some key
+          | _ => none }
 
 end Migration
 
@@ -293,6 +298,7 @@ structure Planned where
   between : Option (String × Option String) := none
   compared : List (String × String) := []
   steps : List Migration.Change := []
+  removed : List Migration.Key := []
   replaced : List Migration.Key := []
   notes : List String := []
   problems : List String := []
@@ -300,6 +306,7 @@ structure Planned where
 def Planned.add (planned : Planned) (compared : List (String × String)) (comparison : Migration.Comparison) : Planned :=
   { planned with
     compared := planned.compared ++ compared, steps := planned.steps ++ comparison.steps
+    removed := planned.removed ++ comparison.removed
     replaced := planned.replaced ++ comparison.replaced, notes := planned.notes ++ comparison.notes
     problems := planned.problems ++ comparison.problems }
 
@@ -426,13 +433,39 @@ def Manifest.plan (manifest : Manifest) (owner : String) (connections : Connecti
     planned := { planned with notes := planned.notes ++ notes }
   return planned
 
+def Manifest.checkDeletions (manifest : Manifest) (owner : String) (connections : Connections) (expected : List Migration.Key) :
+    IO (List (Option String × ObjectId) × List String × List String) := do
+  let connections := manifest.connect connections
+  let (targets, _) ← targetsOf (← manifest.resolve connections).objects owner connections true
+  let mut checked := []
+  let mut notes := []
+  let mut problems := []
+  for target in targets do
+    let cluster := target.cluster.name
+    let live := Migration.stateOfLive cluster owner (← target.cluster.managed) []
+    for id in target.plan.prune do
+      let key : Migration.Key := (cluster, id.unversioned)
+      checked := checked ++ [(cluster, id)]
+      if expected.contains key then continue
+      let records := s!"the commit {target.cluster} records"
+      let found := s!"{key.describe} isn't in {records}, but it's live and no longer declared"
+      match live.lost key { acknowledged := manifest.acknowledged } with
+      | [] => notes := notes ++ [s!"{found}, so the apply deletes it"]
+      | lost =>
+        let loss := if lost == [key] then "it holds data" else s!"deleting it {Migration.describeLoss lost}"
+        problems := problems ++ [s!"{found}, and {loss}: declare it again, or acknowledge the loss"]
+  return (checked, notes, problems)
+
 def Manifest.deploy (manifest : Manifest) (owner : String) (connections : Connections) (against : Option String := none) :
     IO String := do
   let some repository ← Repository.current | manifest.apply owner connections
   let planned ← manifest.plan owner connections against
   unless planned.notes.isEmpty && planned.problems.isEmpty && planned.replaced.isEmpty do IO.print planned.report
   unless planned.problems.isEmpty do throw <| .userError "the plan was refused; nothing was applied"
-  let output ← manifest.apply owner connections planned.replaced
+  let (checked, notes, problems) ← manifest.checkDeletions owner connections planned.removed
+  IO.print (String.join (notes.map (s!"note: {·}\n")) ++ String.join (problems.map (s!"refused: {·}\n")))
+  unless problems.isEmpty do throw <| .userError "the live clusters don't match what they record; nothing was applied"
+  let output ← manifest.apply owner connections planned.replaced (some checked)
   let commit := if repository.clean then repository.head else ""
   let connections := manifest.connect connections
   let (reached, _) ← connections.reachAll (manifest.targets (← manifest.resolve connections).objects)

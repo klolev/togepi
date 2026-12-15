@@ -507,7 +507,8 @@ def Manifest.diff (manifest : Manifest) (owner : String) (connections : Connecti
     ++ String.join ((resolution.waiting ++ unreachable).map (s!"waiting for {·}\n"))
 
 def applyRound (objects fresh : List AnyObject) (owner : String) (connections : Connections) (prune : Bool)
-    (current : IO.Ref (Option Kubeconfig)) (replace : List (Option String × ObjectId)) :
+    (current : IO.Ref (Option Kubeconfig)) (replace : List (Option String × ObjectId))
+    (checked : Option (List (Option String × ObjectId))) :
     IO (List (Option String × ObjectId) × List String) := do
   let (targets, unreachable) ← targetsOf objects owner connections prune replace
   let named := objects.any (·.cluster.isSome)
@@ -555,12 +556,18 @@ def applyRound (objects fresh : List AnyObject) (owner : String) (connections : 
         let waiting := target.objects.filter fun o => o.stage == stage && o.readyCheck?.isSome && isFresh o
         report target (String.join (waiting.map (s!"waiting for {·.id}\n")))
         report target (← target.cluster.await waiting)
-  for target in targets do report target (← target.cluster.delete target.plan.prune)
+  for target in targets do
+    let allowed := target.plan.prune.filter fun id =>
+      checked.all (·.any fun (cluster, other) => cluster == target.cluster.name && other.sameObject id)
+    report target (← target.cluster.delete allowed)
+    report target <| String.join <| (target.plan.prune.filter (!allowed.contains ·)).map
+      (s!"kept {·}: it wasn't there when the apply was checked, so it isn't deleted\n")
   let reached := targets.filterMap (·.cluster.name)
   return ((objects.filter fun o => o.cluster.all (reached.contains ·.name)).map (·.key), unreachable)
 
 def Manifest.apply (manifest : Manifest) (owner : String) (connections : Connections)
-    (replace : List (Option String × ObjectId) := []) : IO String := do
+    (replace : List (Option String × ObjectId) := []) (checked : Option (List (Option String × ObjectId)) := none) :
+    IO String := do
   let connections := manifest.connect connections
   let current ← IO.mkRef (none : Option Kubeconfig)
   let started ← IO.monoMsNow
@@ -576,7 +583,7 @@ def Manifest.apply (manifest : Manifest) (owner : String) (connections : Connect
     let mut unreachable := []
     if first || resolution.waiting.isEmpty || reaching.any (!reachable.contains ·) then
       let (done, waiting) ← applyRound resolution.objects fresh owner connections resolution.waiting.isEmpty current
-        (if first then replace else [])
+        (if first then replace else []) checked
       applied := (applied ++ done).eraseDups
       reachable := (reachable ++ reaching).eraseDups
       unreachable := waiting
