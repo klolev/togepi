@@ -9,10 +9,10 @@ open Lean (Json)
 
 namespace Togepi.Migration
 
-abbrev Key := Option Kubeconfig × ObjectId
+abbrev Key := Option String × ObjectId
 
 structure Entry where
-  cluster : Option Kubeconfig
+  cluster : Option String
   id : ObjectId
   json : Json
   persistent : Bool := false

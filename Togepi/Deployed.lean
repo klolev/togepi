@@ -11,21 +11,14 @@ open Lean (Json toJson)
 
 namespace Togepi
 
-def Kubeconfig.identityJson (cluster : Kubeconfig) : Json :=
-  compactObject [("context", Lean.toJson cluster.context), ("path", Lean.toJson cluster.path), ("name", Lean.toJson cluster.name)]
-
-def Kubeconfig.ofJson (json : Json) : Kubeconfig :=
-  let text (field : String) := (json.getObjValAs? String field).toOption
-  { context := text "context", path := text "path", name := text "name" }
-
 def Manifest.exported (manifest : Manifest) : Json :=
   .arr <| manifest.ordered.toArray.map fun o => Json.mkObj
-    [("cluster", (o.cluster.map (·.identityJson)).getD .null), ("object", o.json), ("persistent", o.persistent),
+    [("cluster", Lean.toJson (o.cluster.map (·.name))), ("object", o.json), ("persistent", o.persistent),
      ("version", Lean.toJson o.origin)]
 
 namespace Migration
 
-def claimTemplates (cluster : Option Kubeconfig) (id : ObjectId) (statefulSet : Json) : List Entry :=
+def claimTemplates (cluster : Option String) (id : ObjectId) (statefulSet : Json) : List Entry :=
   let spec := statefulSet.getObjValD "spec"
   let deleted := (spec.getObjValD "persistentVolumeClaimRetentionPolicy").getObjValD "whenDeleted" == Json.str "Delete"
   match spec.getObjValD "volumeClaimTemplates" with
@@ -46,18 +39,15 @@ def stateOf (exported : Json) : Except String State := do
     match ObjectId.ofJson? object with
     | none => []
     | some id =>
-      let cluster := match item.getObjValD "cluster" with
-        | .null => none
-        | json => some (Kubeconfig.ofJson json)
-      withClaims { cluster, id, json := object, persistent := item.getObjValD "persistent" == Json.bool true
+      withClaims { cluster := (item.getObjValAs? String "cluster").toOption, id, json := object, persistent := item.getObjValD "persistent" == Json.bool true
                    origin := (item.getObjValAs? String "version").toOption }
 
 def stateOfObjects (objects : List AnyObject) : State :=
   objects.flatMap fun o => withClaims
-    { cluster := o.cluster.map (·.identity), id := o.id, json := o.json, persistent := o.persistent
+    { cluster := o.cluster.map (·.name), id := o.id, json := o.json, persistent := o.persistent
       transitions := o.transitions, prune := o.prune, origin := o.origin }
 
-def stateOfLive (cluster : Option Kubeconfig) (owner : String) (live : List Json) (desired : State) : State :=
+def stateOfLive (cluster : Option String) (owner : String) (live : List Json) (desired : State) : State :=
   live.flatMap fun object => match ObjectId.ofJson? object with
     | none => []
     | some id =>
@@ -178,8 +168,12 @@ def Kubeconfig.query (cluster : Kubeconfig) (args : Array String) : IO String :=
 
 def Kubeconfig.recordedCommit (cluster : Kubeconfig) (owner : String) : IO (Option String) := do
   let output ← cluster.query #["get", "configmap", recordName owner, "--namespace", "kube-system", "--ignore-not-found",
-    "--output", "jsonpath=commit:{.data.commit}"]
-  return output.dropPrefix? "commit:" |>.map (·.toString)
+    "--output", "jsonpath=commit:{.data.commit} cluster:{.data.cluster}"]
+  let some recorded := output.dropPrefix? "commit:" | return none
+  let [commit, name] := recorded.toString.splitOn " cluster:" | return some recorded.toString
+  if !name.isEmpty && some name != cluster.name then
+    throw <| .userError s!"the connection for {cluster} reaches the cluster recorded as {name}: fix its connection"
+  return some commit
 
 def Kubeconfig.recordedCommits (cluster : Kubeconfig) : IO (List (String × String)) := do
   let output ← cluster.query #["get", "configmaps", "--namespace", "kube-system",
@@ -192,7 +186,7 @@ def Kubeconfig.record (cluster : Kubeconfig) (owner commit : String) : IO Unit :
   let record := Json.mkObj
     [ ("apiVersion", "v1"), ("kind", "ConfigMap")
     , ("metadata", Json.mkObj [("name", toJson (recordName owner)), ("namespace", "kube-system")])
-    , ("data", Json.mkObj [("manifest", toJson owner), ("commit", toJson commit)]) ]
+    , ("data", Json.mkObj [("manifest", toJson owner), ("commit", toJson commit), ("cluster", toJson (cluster.name.getD ""))]) ]
   discard <| (← cluster.materialize).run ("apply" :: "--force-conflicts" :: serverSideArgs).toArray (Json.toYamlDocuments [record])
 
 def remote : IO (Option String) := do
@@ -260,51 +254,70 @@ def Planned.report (planned : Planned) : String :=
     ++ String.join (planned.steps.map (s!"{·}\n")) ++ String.join (planned.notes.map (s!"note: {·}\n"))
     ++ String.join (planned.problems.map (s!"refused: {·}\n"))
 
-def Manifest.targets (manifest : Manifest) (context : Option String) : List (Option Kubeconfig × Kubeconfig) :=
-  match Bundle.clusters manifest.bundle.objects with
-  | [] => [(none, { context })]
-  | clusters => (clusters.map fun cluster => (cluster.map (·.identity), cluster.getD { context })).eraseDups
+def Manifest.targets (manifest : Manifest) (resolved : List AnyObject := []) : List (Option Cluster) :=
+  match (manifest.clusters ++ resolved.filterMap (·.cluster)).eraseDups with
+  | [] => [none]
+  | clusters => clusters.map some
 
-def Manifest.plan (manifest : Manifest) (owner : String) (context : Option String) (against : Option String) :
+def Manifest.unplanned (manifest : Manifest) : List String :=
+  (manifest.deferred.flatMap (·.read.reads)).eraseDups.map toString
+
+def Manifest.plan (manifest : Manifest) (owner : String) (connections : Connections) (against : Option String) :
     IO Planned := do
   let some repository ← Repository.current
     | throw <| .userError "this project isn't committed to git, so there is no deployed commit to compare with"
-  let targets ← (manifest.targets context).mapM fun (key, cluster) => do
-    match against with
-    | some revision => return (key, cluster, some (← git #["rev-parse", "--verify", s!"{revision}^\{commit}"]))
-    | none => return (key, cluster, ← cluster.recordedCommit owner)
-  if against.isNone then fetchDeployed
-  let desired := Migration.stateOfObjects manifest.ordered
+  let connections := manifest.connect connections
   let mut planned : Planned := {}
+  let mut targets : List (Option String × String × Option Kubeconfig × Option String) := []
+  let mut objects := manifest.ordered
+  if let some revision := against then
+    let commit ← git #["rev-parse", "--verify", s!"{revision}^\{commit}"]
+    targets := manifest.targets.map fun cluster =>
+      (cluster.map (·.name), (cluster.map toString).getD "the current context", none, some commit)
+    unless manifest.deferred.isEmpty do
+      let note := s!"what this manifest declares after reading {", ".intercalate manifest.unplanned} isn't planned"
+      planned := { planned with notes := planned.notes ++ [note] }
+  else
+    let resolution ← manifest.resolve connections
+    let (reached, unreachable) ← connections.reachAll (manifest.targets resolution.objects)
+    fetchDeployed
+    objects := Bundle.ordered resolution.objects
+    let notes := unreachable.map (s!"waiting for {·}, so that cluster isn't planned")
+      ++ resolution.waiting.map (s!"waiting for {·}, so what depends on it isn't planned")
+    planned := { planned with notes := planned.notes ++ notes }
+    for (cluster, kubeconfig) in reached do
+      targets := targets ++ [(cluster.map (·.name), toString kubeconfig, some kubeconfig, ← kubeconfig.recordedCommit owner)]
+  let desired := Migration.stateOfObjects objects
   let mut used := []
   let mut checked := 0
-  for (key, cluster, commit) in targets do
-    match commit with
-    | none | some "" =>
+  for (key, cluster, kubeconfig, commit) in targets do
+    match commit, kubeconfig with
+    | none, some kubeconfig | some "", some kubeconfig =>
       let within := desired.filter (·.cluster == key)
-      let live := Migration.stateOfLive key owner (← (← cluster.materialize).managed) within
+      let live := Migration.stateOfLive key owner (← kubeconfig.managed) within
       if live.isEmpty then
-        planned := { planned with compared := planned.compared ++ [(toString cluster, "has nothing yet")] }
+        planned := { planned with compared := planned.compared ++ [(cluster, "has nothing yet")] }
         checked := checked + 1
         continue
       let comparison := Migration.compare manifest.acknowledged live within
       let reason := if commit.isNone then "has no record of the commit it runs" else "was last applied from uncommitted changes"
-      planned := planned.add [(toString cluster, "from its live objects")] { comparison with notes :=
+      planned := planned.add [(cluster, "from its live objects")] { comparison with notes :=
         s!"{cluster} {reason}, so deletions are checked against its live objects but changes aren't: \
            plan with --against <revision> if you know what it runs" :: comparison.notes }
       used := used ++ comparison.used
       checked := checked + 1
-    | some commit => unless ← available commit do
+    | some commit, _ => unless ← available commit do
       planned := { planned with problems := planned.problems ++
         [s!"{cluster} runs {commit.take 12}, which isn't in this repository: fetch it, or plan with --against"] }
-  for commit in (targets.filterMap (·.2.2)).eraseDups do
+    | none, none => pure ()
+  for commit in (targets.filterMap (·.2.2.2)).eraseDups do
     if commit.isEmpty || !(← available commit) then continue
-    let group := targets.filter (·.2.2 == some commit)
+    let group := targets.filter (·.2.2.2 == some commit)
     let clusters := group.map (·.1)
     let within (state : Migration.State) := state.filter (clusters.contains ·.cluster)
     let deployed ← IO.ofExcept (Migration.stateOf (← exportedAt repository commit owner))
     let comparison := Migration.compare manifest.acknowledged (within deployed) (within desired)
-    planned := planned.add (group.map fun (_, cluster, _) => (toString cluster, s!"at {commit.take 12}")) comparison
+    planned := planned.add (group.map fun (_, cluster, _) => (cluster, s!"at {commit.take 12}")) comparison
     used := used ++ comparison.used
     checked := checked + group.length
   if checked == targets.length then
@@ -313,15 +326,17 @@ def Manifest.plan (manifest : Manifest) (owner : String) (context : Option Strin
     planned := { planned with notes := planned.notes ++ notes }
   return planned
 
-def Manifest.deploy (manifest : Manifest) (owner : String) (context : Option String) (against : Option String := none) :
+def Manifest.deploy (manifest : Manifest) (owner : String) (connections : Connections) (against : Option String := none) :
     IO String := do
-  let some repository ← Repository.current | manifest.apply owner context
-  let planned ← manifest.plan owner context against
+  let some repository ← Repository.current | manifest.apply owner connections
+  let planned ← manifest.plan owner connections against
   unless planned.notes.isEmpty && planned.problems.isEmpty && planned.replaced.isEmpty do IO.print planned.report
   unless planned.problems.isEmpty do throw <| .userError "the plan was refused; nothing was applied"
-  let output ← manifest.apply owner context planned.replaced
+  let output ← manifest.apply owner connections planned.replaced
   let commit := if repository.clean then repository.head else ""
-  for (_, cluster) in manifest.targets context do cluster.record owner commit
+  let connections := manifest.connect connections
+  let (reached, _) ← connections.reachAll (manifest.targets (← manifest.resolve connections).objects)
+  for (_, cluster) in reached do cluster.record owner commit
   if repository.clean then keepDeployed commit
   else IO.println "the working tree has uncommitted changes, so the next plan can't check against this apply"
   return output

@@ -123,11 +123,11 @@ instance : Defer Read Builder := ⟨Builder.defer⟩
 instance : Defer Read Namespaced := ⟨fun read ns => Builder.defer ((· ns) <$> read)⟩
 instance : Defer Read Fleet := ⟨fun read => ⟨Builder.defer ((·.builder) <$> read)⟩⟩
 
-def kubeconfig (cluster : Kubeconfig) (body : Builder Unit) : Fleet Unit :=
+def cluster (target : Cluster) (body : Builder Unit) : Fleet Unit :=
   let declared := body.declarations
-  ⟨Builder.emit (declared.objects.map ({ · with cluster := some cluster })) *> Builder.modify fun d =>
+  ⟨Builder.emit (declared.objects.map ({ · with cluster := some target })) *> Builder.modify fun d =>
     { d with deferred := d.deferred ++ declared.deferred.map fun deferred =>
-      { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits, cluster := some cluster } }⟩
+      { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits, cluster := some target } }⟩
 
 def Manifest.of (fleet : Fleet Unit)
     (valid : Manifest.Valid fleet.builder.bundle.objects fleet.builder.declarations.deferred := by valid_manifest)

@@ -12,10 +12,13 @@ structure Access where
   value : String
   deriving Keys
 
-def mgmt : Kubeconfig := "mgmt"
+def mgmt : Cluster := "mgmt"
 
 def rookNode : Reference (Secret CsiKeys) "rook-ceph" := .existing "rook-csi-rbd-node"
 def tenantAccess : Reference (Secret Access) "tenants" := .existing "tenant-a-kubeconfig"
+def tenantA : Cluster := .fromSecret "tenant-a" mgmt (tenantAccess.key .value)
+
+#guard tenantA == { name := "tenant-a", connection := .secret "mgmt" "tenants" "tenant-a-kubeconfig" "value" }
 
 def secretJson (pairs : List (String × String)) : Json :=
   Json.mkObj [("data", Json.mkObj (pairs.map fun (key, value) => (key, toJson (base64 value.toUTF8))))]
@@ -27,29 +30,26 @@ def mirrored (keys : CsiKeys) : Object (Secret CsiKeys) "kube-system" :=
   { metadata.name := "rook-csi-rbd-node", body.data := keys }
 
 def tenant : Fleet Unit := ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  let access ← mgmt.read tenantAccess
+  cluster mgmt (namespaced "tenants" (config "capi"))
   let node ← mgmt.read rookNode
-  kubeconfig (.ofContents "tenant-a" access.value) (mirrored node)
+  cluster tenantA (mirrored node)
 
 def manifest : Manifest := .of tenant
 
 #guard manifest.bundle.objects.length == 2
-#guard (manifest.deferred.flatMap (·.read.reads)).map toString ==
-  ["Secret tenants/tenant-a-kubeconfig in mgmt", "Secret rook-ceph/rook-csi-rbd-node in mgmt"]
+#guard (manifest.deferred.flatMap (·.read.reads)).map toString == ["Secret rook-ceph/rook-csi-rbd-node in mgmt"]
+#guard manifest.clusters == [mgmt]
 
 def resolved (present : List (ObjectId × Json)) : Option (List AnyObject) :=
   manifest.deferred.head?.bind (·.resolve (live present) |>.map (·.1))
 
 #guard (resolved []).isNone
-#guard (resolved [(tenantAccess.id, secretJson [("value", "apiVersion: v1")])]).isNone
-#guard (resolved [(tenantAccess.id, secretJson [("value", "apiVersion: v1")]),
-  (rookNode.id, secretJson [("userID", "csi")])]).isNone
+#guard (resolved [(rookNode.id, secretJson [("userID", "csi")])]).isNone
 
 def complete : List (ObjectId × Json) :=
   [(tenantAccess.id, secretJson [("value", "apiVersion: v1")]), (rookNode.id, secretJson [("userID", "csi"), ("userKey", "k3y")])]
 
-#guard (resolved complete).any fun objects => objects.map (·.cluster) == [some (.ofContents "tenant-a" "apiVersion: v1")]
+#guard (resolved complete).any fun objects => objects.map (·.cluster) == [some tenantA]
 #guard (resolved complete).any fun objects => objects.map (·.json.getObjValD "stringData" |>.compress) ==
   ["{\"userID\":\"csi\",\"userKey\":\"k3y\"}"]
 
@@ -77,9 +77,9 @@ def capiConfig (keys : CsiKeys) (ns : Namespace) : Object (ConfigMap StringMap) 
 
 #guard_msgs in
 def bothBranches : Manifest := .of ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  cluster mgmt (namespaced "tenants" (config "capi"))
   let node ← mgmt.read? rookNode
-  kubeconfig mgmt ado
+  cluster mgmt ado
     namespaced "storage" ado
       match node with
       | some keys => capiConfig keys
@@ -93,21 +93,31 @@ duplicate object ConfigMap tenants/capi-config in mgmt
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  cluster mgmt (namespaced "tenants" (config "capi"))
   let node ← mgmt.read rookNode
-  kubeconfig mgmt (capiConfig node "tenants")
+  cluster mgmt (capiConfig node "tenants")
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
 ---
-error: invalid bundle once its reads resolve:
+error: invalid bundle:
 namespace csi is not declared in tenant-a: use namespaced "csi" ado …
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  cluster mgmt (namespaced "tenants" (config "capi"))
+  cluster tenantA (tenantNote "storage" "csi")
+
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: an object's id, namespace or cluster depends on what is read from Secret tenants/tenant-a-kubeconfig in mgmt
+-/
+#guard_msgs in
+example : Manifest := .of ado
+  cluster mgmt (namespaced "tenants" (config "capi"))
   let access ← mgmt.read tenantAccess
-  kubeconfig (.ofContents "tenant-a" access.value) (tenantNote "storage" "csi")
+  cluster access.value (namespaced "csi" (tenantNote "first"))
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
@@ -116,9 +126,9 @@ error: an object's id, namespace or cluster depends on what is read from Secret 
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  cluster mgmt (namespaced "tenants" (config "capi"))
   let node ← mgmt.read rookNode
-  kubeconfig mgmt (namespaced "tenants" (tenantNote node.userID))
+  cluster mgmt (namespaced "tenants" (tenantNote node.userID))
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
@@ -129,9 +139,9 @@ duplicate object ConfigMap tenants/capi-config in mgmt
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  cluster mgmt (namespaced "tenants" (config "capi"))
   let node ← mgmt.read? rookNode
-  kubeconfig mgmt ado
+  cluster mgmt ado
     match node with
     | some _ => namespaced "tenants" (config "capi")
     | none => pure ()
@@ -145,33 +155,18 @@ def firstAgain (settings : Access) (ns : Namespace) : Object (ConfigMap StringMa
   { metadata.name := "first", body.data := { "value" := settings.value } }
 
 def nested : Manifest := .of ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  let access ← mgmt.read tenantAccess
-  let tenant := Kubeconfig.ofContents "tenant-a" access.value
-  kubeconfig tenant ado
+  cluster mgmt (namespaced "tenants" (config "capi"))
+  cluster tenantA ado
     namespaced "csi" (tenantNote "first")
-    let settings ← tenant.read tenantSettings
+    let settings ← tenantA.read tenantSettings
     namespaced "settings" (settingsNote settings)
 
-def settingsId : ObjectId := tenantSettings.id
-
 def nestedLive (object : LiveObject) : Option Json :=
-  if object.id == tenantAccess.id && object.cluster == mgmt then some (secretJson [("value", "apiVersion: v1")])
-  else if object.id == settingsId && object.cluster == .ofContents "tenant-a" "apiVersion: v1" then
-    some (secretJson [("value", "on")])
-  else none
+  if object.id == tenantSettings.id && object.cluster == tenantA then some (secretJson [("value", "on")]) else none
 
-def nestedRound : Option (List String × List Deferred) := do
-  let outer ← nested.deferred.head?
-  let (objects, inner) ← outer.resolve nestedLive
-  return (objects.map (toString ·.id), inner)
-
-#guard nestedRound.any (·.1 == ["Namespace csi", "ConfigMap csi/first"])
-#guard nestedRound.any fun (_, inner) => inner.map (·.cluster) == [some (.ofContents "tenant-a" "apiVersion: v1")]
-#guard (do
-    let (_, inner) ← nestedRound
-    let (objects, _) ← (← inner.head?).resolve nestedLive
-    return objects.map fun o => (toString o.id, o.cluster.map toString)) ==
+#guard (nested.deferred.flatMap (·.read.reads)).map toString == ["Secret kube-system/tenant-settings in tenant-a"]
+#guard (nested.deferred.head?.bind (·.resolve nestedLive)).map (fun (objects, _) =>
+    objects.map fun o => (toString o.id, o.cluster.map toString)) ==
   some [("Namespace settings", some "tenant-a"), ("ConfigMap settings/settings", some "tenant-a")]
 
 /--
@@ -182,12 +177,10 @@ duplicate object ConfigMap csi/first in tenant-a
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  let access ← mgmt.read tenantAccess
-  let tenant := Kubeconfig.ofContents "tenant-a" access.value
-  kubeconfig tenant ado
+  cluster mgmt (namespaced "tenants" (config "capi"))
+  cluster tenantA ado
     namespaced "csi" (tenantNote "first")
-    let settings ← tenant.read tenantSettings
+    let settings ← tenantA.read tenantSettings
     namespaced "settings" (settingsNote settings)
     firstAgain settings "csi"
 
@@ -198,11 +191,9 @@ error: an object's id, namespace or cluster depends on what is read from Secret 
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  let access ← mgmt.read tenantAccess
-  let tenant := Kubeconfig.ofContents "tenant-a" access.value
-  kubeconfig tenant ado
-    let settings ← tenant.read tenantSettings
+  cluster mgmt (namespaced "tenants" (config "capi"))
+  cluster tenantA ado
+    let settings ← tenantA.read tenantSettings
     namespaced "csi" (tenantNote settings.value)
 
 def otherAccess : Reference (Secret Access) "tenants" := .existing "tenant-b-kubeconfig"
@@ -210,20 +201,44 @@ def otherAccess : Reference (Secret Access) "tenants" := .existing "tenant-b-kub
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
 ---
-error: cluster tenant-a is reached through more than one kubeconfig
+error: invalid bundle:
+cluster tenant-a is declared more than once with different connections
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  let access ← mgmt.read tenantAccess
-  let other ← mgmt.read otherAccess
-  kubeconfig (.ofContents "tenant-a" access.value) (namespaced "csi" (tenantNote "first"))
-  kubeconfig (.ofContents "tenant-a" other.value) (namespaced "settings" (tenantNote "second"))
+  cluster mgmt (namespaced "tenants" (config "capi"))
+  cluster tenantA (namespaced "csi" (tenantNote "first"))
+  cluster (.fromSecret "tenant-a" mgmt (otherAccess.key .value)) (namespaced "settings" (tenantNote "second"))
+
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: invalid bundle:
+cluster mgmt is declared more than once with different connections
+-/
+#guard_msgs in
+example : Manifest := .of ado
+  cluster mgmt (namespaced "tenants" (config "capi"))
+  cluster (.fromSecret "mgmt" tenantA (otherAccess.key .value)) (namespaced "settings" (tenantNote "second"))
+
+def first : Cluster := .fromSecret "first" "second" (tenantAccess.key .value)
+def second : Cluster := .fromSecret "second" "first" (tenantAccess.key .value)
+
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: invalid bundle:
+cluster first is reached through itself
+cluster second is reached through itself
+-/
+#guard_msgs in
+example : Manifest := .of ado
+  cluster first (namespaced "csi" (tenantNote "first"))
+  cluster second (namespaced "csi" (tenantNote "second"))
 
 def sameCluster : Manifest := .of ado
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
-  let access ← mgmt.read tenantAccess
-  kubeconfig (.ofContents "tenant-a" access.value) (namespaced "csi" (tenantNote "first"))
-  kubeconfig (.ofContents "tenant-a" access.value) (namespaced "settings" (tenantNote "second"))
+  cluster mgmt (namespaced "tenants" (config "capi"))
+  cluster tenantA (namespaced "csi" (tenantNote "first"))
+  cluster tenantA (namespaced "settings" (tenantNote "second"))
 
 end Tests.Read

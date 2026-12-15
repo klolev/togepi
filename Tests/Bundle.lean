@@ -125,16 +125,16 @@ namespace default is built in and can't be declared
 example : Manifest := { bundle := ⟨[Namespace.object .default]⟩ }
 
 def fleet : Manifest := .of ado
-  kubeconfig "eu" ado
+  cluster "eu" ado
     role
     namespaced "web" (app "web")
-  kubeconfig { context := "us", path := "/etc/us.yaml" } ado
+  cluster "us" ado
     namespaced "web" (app "web")
 
 #guard fleet.bundle.objects.map (fun o => (toString ·) <$> o.cluster) ==
-  [some "eu", some "eu", some "eu", some "eu", some "us of /etc/us.yaml", some "us of /etc/us.yaml", some "us of /etc/us.yaml"]
+  [some "eu", some "eu", some "eu", some "eu", some "us", some "us", some "us"]
 #guard fleet.toYaml.startsWith "# eu\napiVersion: v1\nkind: Namespace\n"
-#guard (fleet.toYaml.splitOn "# us of /etc/us.yaml\napiVersion: v1\nkind: Namespace\n").length == 2
+#guard (fleet.toYaml.splitOn "# us\napiVersion: v1\nkind: Namespace\n").length == 2
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
@@ -147,36 +147,36 @@ namespace api is not declared in us: use namespaced "api" ado …
 -/
 #guard_msgs in
 example : Manifest := .of ado
-  kubeconfig "eu" ado
+  cluster "eu" ado
     namespaced "web" (app "web")
     namespaced "api" (app "api")
-  kubeconfig "eu" (namespaced "web" (app "web"))
-  kubeconfig "us" (app "api" "api")
+  cluster "eu" (namespaced "web" (app "web"))
+  cluster "us" (app "api" "api")
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
 ---
 error: invalid bundle:
-ClusterRole reader is outside every kubeconfig block, but other objects are in one
+ClusterRole reader is outside every cluster block, but other objects are in one
 -/
 #guard_msgs in
 example : Manifest := .of ado
   role
-  kubeconfig "eu" (namespaced "web" (app "web"))
+  cluster "eu" (namespaced "web" (app "web"))
 
 /-- error: Application type mismatch: The argument
-  kubeconfig { context := some "us" } (namespaced "web" fun ns => Builder.emitIn ns (app "web" ns).objects)
+  cluster { name := "us" } (namespaced "web" fun ns => Builder.emitIn ns (app "web" ns).objects)
 has type
   Fleet Unit
 but is expected to have type
   Builder Unit
 in the application
-  kubeconfig { context := some "eu" }
-    (kubeconfig { context := some "us" } (namespaced "web" fun ns => Builder.emitIn ns (app "web" ns).objects)) -/
+  cluster { name := "eu" }
+    (cluster { name := "us" } (namespaced "web" fun ns => Builder.emitIn ns (app "web" ns).objects)) -/
 #guard_msgs in
 example : Manifest := .of ado
-  kubeconfig "eu" ado
-    kubeconfig "us" (namespaced "web" (app "web"))
+  cluster "eu" ado
+    cluster "us" (namespaced "web" (app "web"))
 
 end Tests.Bundle
 

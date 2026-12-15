@@ -3,6 +3,7 @@ module
 public import Togepi.Core.Bundle
 public import Togepi.Admission
 public import Togepi.Core.YamlParse
+public import Togepi.Core.Base64
 
 @[expose] public section
 
@@ -307,25 +308,6 @@ def Kubeconfig.lookup (cluster : Kubeconfig) (objects : List AnyObject) : IO (Li
           | _, _ => document
         { o with json := document }
 
-def targetsOf (objects : List AnyObject) (owner : String) (context : Option String) (prune : Bool)
-    (replace : List (Option Kubeconfig × ObjectId) := []) : IO (List Target) := do
-  unless validLabelValue owner do
-    throw <| .userError s!"{owner} can't be a label value: use at most 63 letters, digits, '-', '_' or '.'"
-  let objects := Bundle.ordered objects
-  let clusters := Bundle.clusters objects
-  if context.isSome && clusters.any (·.isSome) then
-    throw <| .userError "--context only applies to manifests without kubeconfig blocks"
-  let fallback : Kubeconfig := { context }
-  (if clusters.isEmpty then [none] else clusters).mapM fun cluster => do
-    let declared := objects.filter (·.cluster == cluster)
-    let cluster ← (cluster.getD fallback).materialize
-    let members ← cluster.lookup declared
-    let plan ← cluster.plan owner members
-    let replaced := (members.filter fun o =>
-      replace.any fun (cluster, id) => cluster == o.cluster.map (·.identity) && id.sameObject o.id).map (·.id)
-    let plan := { plan with recreate := plan.recreate ++ replaced.filter (!plan.recreate.contains ·) }
-    return { cluster, objects := members, plan := if prune then plan else { plan with prune := [] } }
-
 def Kubeconfig.fetch (cluster : Kubeconfig) (id : ObjectId) : IO (Option Json) := do
   let output ← (← cluster.materialize).kubectl #["get", "-f", "-", "--output", "json"] (Json.toYamlDocuments [id.stub])
   if output.exitCode != 0 then return none
@@ -334,11 +316,99 @@ def Kubeconfig.fetch (cluster : Kubeconfig) (id : ObjectId) : IO (Option Json) :
   | .ok items => return items.head?
   | .error _ => return some object
 
+def connectionsFile : System.FilePath := "togepi.clusters.yaml"
+
+structure Connections where
+  supplied : List (String × Kubeconfig) := []
+  context : Option String := none
+  clusters : List Cluster := []
+
+def Connections.load (context : Option String) : IO Connections := do
+  let path := ((← IO.getEnv "TOGEPI_CLUSTERS").map System.FilePath.mk).getD connectionsFile
+  unless ← path.pathExists do return { context }
+  let documents ← IO.ofExcept ((Yaml.parse (← IO.FS.readFile path) (plainAsText := true)).mapError
+    (IO.userError s!"can't read {path}: {·}"))
+  let .obj entries := documents.head?.getD (Json.mkObj []) | throw <| .userError s!"{path} should map cluster names to connections"
+  let supplied := entries.toList.map fun (name, entry) =>
+    let text (field : String) := (entry.getObjValAs? String field).toOption
+    (name, { name, context := text "context", path := text "kubeconfig" : Kubeconfig })
+  return { supplied, context }
+
+def Connections.reach (connections : Connections) (cluster : Option Cluster) : IO (Option Kubeconfig) :=
+  through cluster (connections.clusters.length + 1)
+where
+  through : Option Cluster → Nat → IO (Option Kubeconfig)
+  | none, _ => return some { context := connections.context }
+  | some cluster, 0 => throw <| .userError s!"cluster {cluster} is reached through itself"
+  | some cluster, fuel + 1 => match cluster.connection with
+    | .supplied => match connections.supplied.lookup cluster.name with
+      | some kubeconfig => return some kubeconfig
+      | none => throw <| .userError s!"there is no connection for cluster {cluster}: add it to {connectionsFile}"
+    | .secret parent ns name key => do
+      let some via ← through (some ((connections.clusters.find? (·.name == parent)).getD { name := parent })) fuel
+        | return none
+      let some secret ← via.fetch ⟨⟨"", "v1", "Secret"⟩, name, some ns⟩ | return none
+      let some encoded := ((secret.getObjValD "data").getObjValAs? String key).toOption | return none
+      let some contents := (base64Decode encoded).bind String.fromUTF8?
+        | throw <| .userError s!"Secret {ns}/{name} in {parent} doesn't hold a kubeconfig under {key}"
+      return some { name := cluster.name, contents }
+
+def Connections.waitingFor (cluster : Cluster) : String :=
+  match cluster.connection with
+  | .secret parent ns name key => s!"Secret {ns}/{name} key {key} in {parent} to reach {cluster}"
+  | .supplied => s!"a connection to {cluster}"
+
+def Kubeconfig.uid (cluster : Kubeconfig) : IO String :=
+  return (← cluster.run #["get", "namespace", "kube-system", "--output", "jsonpath={.metadata.uid}"]).trimAscii.toString
+
+def Connections.reachAll (connections : Connections) (clusters : List (Option Cluster)) :
+    IO (List (Option Cluster × Kubeconfig) × List String) := do
+  if connections.context.isSome && clusters.any (·.isSome) then
+    throw <| .userError "--context only applies to manifests without cluster blocks"
+  let connections := { connections with clusters := (connections.clusters ++ clusters.filterMap id).eraseDups }
+  let mut reached := []
+  let mut unreachable := []
+  let mut seen : List (String × String) := []
+  for cluster in clusters do
+    let some kubeconfig ← connections.reach cluster
+      | unreachable := unreachable ++ cluster.toList.map Connections.waitingFor; continue
+    let kubeconfig ← kubeconfig.materialize
+    if let some cluster := cluster then
+      let uid ← kubeconfig.uid
+      if let some (other, _) := seen.find? (·.2 == uid) then
+        throw <| .userError s!"clusters {other} and {cluster} reach the same cluster: give each name its own connection"
+      seen := seen ++ [(cluster.name, uid)]
+    reached := reached ++ [(cluster, { kubeconfig with name := cluster.map (·.name) })]
+  return (reached, unreachable)
+
+def targetsOf (objects : List AnyObject) (owner : String) (connections : Connections) (prune : Bool)
+    (replace : List (Option String × ObjectId) := []) : IO (List Target × List String) := do
+  unless validLabelValue owner do
+    throw <| .userError s!"{owner} can't be a label value: use at most 63 letters, digits, '-', '_' or '.'"
+  let objects := Bundle.ordered objects
+  let clusters := Bundle.clusters objects
+  let (reached, unreachable) ← connections.reachAll (if clusters.isEmpty then [none] else clusters)
+  let mut targets := []
+  for (cluster, kubeconfig) in reached do
+    let declared := objects.filter (·.cluster == cluster)
+    let members ← kubeconfig.lookup declared
+    let plan ← kubeconfig.plan owner members
+    let replaced := (members.filter fun o =>
+      replace.any fun (cluster, id) => cluster == o.cluster.map (·.name) && id.sameObject o.id).map (·.id)
+    let plan := { plan with recreate := plan.recreate ++ replaced.filter (!plan.recreate.contains ·) }
+    targets := targets ++ [{ cluster := kubeconfig, objects := members
+                             plan := if prune then plan else { plan with prune := [] } : Target }]
+  return (targets, unreachable)
+
+
 structure Resolution where
   objects : List AnyObject
   waiting : List String
 
-def Manifest.resolve (manifest : Manifest) : IO Resolution := do
+def Manifest.connect (manifest : Manifest) (connections : Connections) : Connections :=
+  { connections with clusters := manifest.clusters }
+
+def Manifest.resolve (manifest : Manifest) (connections : Connections) : IO Resolution := do
   let mut fetched : List (LiveObject × Option Json) := []
   let mut fuel := 0
   repeat
@@ -349,7 +419,11 @@ def Manifest.resolve (manifest : Manifest) : IO Resolution := do
     if missing.isEmpty then
       if unresolved.any (·.resolve lookup |>.isSome) then fuel := fuel + 1 else break
     else
-      for live in missing do fetched := fetched ++ [(live, ← live.cluster.fetch live.id)]
+      for live in missing do
+        let object ← match ← (manifest.connect connections).reach (some live.cluster) with
+          | some kubeconfig => kubeconfig.fetch live.id
+          | none => pure none
+        fetched := fetched ++ [(live, object)]
   let known := fetched
   let lookup (live : LiveObject) := (known.find? (·.1 == live)).bind (·.2)
   let waiting := (Deferred.unresolved lookup fuel manifest.deferred).flatMap fun deferred =>
@@ -422,16 +496,18 @@ def Kubeconfig.dependencyBlockers (cluster : Kubeconfig) (objects pending : List
 def Kubeconfig.applyObjects (cluster : Kubeconfig) (owner : String) (objects : List AnyObject) : IO String :=
   if objects.isEmpty then pure "" else cluster.run ("apply" :: serverSideArgs).toArray (stampedYaml owner objects)
 
-def Manifest.diff (manifest : Manifest) (owner : String) (context : Option String) : IO String := do
-  let resolution ← manifest.resolve
-  let targets ← targetsOf resolution.objects owner context resolution.waiting.isEmpty
+def Manifest.diff (manifest : Manifest) (owner : String) (connections : Connections) : IO String := do
+  let connections := manifest.connect connections
+  let resolution ← manifest.resolve connections
+  let (targets, unreachable) ← targetsOf resolution.objects owner connections resolution.waiting.isEmpty
   let named := resolution.objects.any (·.cluster.isSome)
   return String.join (← targets.mapM fun target => return target.heading named (← target.diff owner))
-    ++ String.join (resolution.waiting.map (s!"waiting to read {·}\n"))
+    ++ String.join ((resolution.waiting ++ unreachable).map (s!"waiting for {·}\n"))
 
-def applyRound (objects fresh : List AnyObject) (owner : String) (context : Option String) (prune : Bool)
-    (current : IO.Ref (Option Kubeconfig)) (replace : List (Option Kubeconfig × ObjectId)) : IO Unit := do
-  let targets ← targetsOf objects owner context prune replace
+def applyRound (objects fresh : List AnyObject) (owner : String) (connections : Connections) (prune : Bool)
+    (current : IO.Ref (Option Kubeconfig)) (replace : List (Option String × ObjectId)) :
+    IO (List (Option String × ObjectId) × List String) := do
+  let (targets, unreachable) ← targetsOf objects owner connections prune replace
   let named := objects.any (·.cluster.isSome)
   let isFresh (o : AnyObject) := fresh.any (·.key == o.key)
   let last := (fresh.map (·.stage)).foldl max 0
@@ -478,26 +554,42 @@ def applyRound (objects fresh : List AnyObject) (owner : String) (context : Opti
         report target (String.join (waiting.map (s!"waiting for {·.id}\n")))
         report target (← target.cluster.await waiting)
   for target in targets do report target (← target.cluster.delete target.plan.prune)
+  let reached := targets.filterMap (·.cluster.name)
+  return ((objects.filter fun o => o.cluster.all (reached.contains ·.name)).map (·.key), unreachable)
 
-def Manifest.apply (manifest : Manifest) (owner : String) (context : Option String)
-    (replace : List (Option Kubeconfig × ObjectId) := []) : IO String := do
+def Manifest.apply (manifest : Manifest) (owner : String) (connections : Connections)
+    (replace : List (Option String × ObjectId) := []) : IO String := do
+  let connections := manifest.connect connections
   let current ← IO.mkRef (none : Option Kubeconfig)
   let started ← IO.monoMsNow
-  let mut applied : List (Option Kubeconfig × ObjectId) := []
+  let mut applied : List (Option String × ObjectId) := []
+  let mut reachable : List String := []
+  let mut first := true
   let mut reported : List String := []
   repeat
-    let resolution ← manifest.resolve
+    let resolution ← manifest.resolve connections
     let fresh := resolution.objects.filter (!applied.contains ·.key)
-    if applied.isEmpty || !fresh.isEmpty || resolution.waiting.isEmpty then
-      applyRound resolution.objects fresh owner context resolution.waiting.isEmpty current (if applied.isEmpty then replace else [])
-      applied := resolution.objects.map (·.key)
-    if resolution.waiting.isEmpty then break
+    let reaching ← (Bundle.clusters fresh).filterMapM fun cluster => do
+      return if (← connections.reach cluster).isSome then cluster.map (·.name) else none
+    let mut unreachable := []
+    if first || resolution.waiting.isEmpty || reaching.any (!reachable.contains ·) then
+      let (done, waiting) ← applyRound resolution.objects fresh owner connections resolution.waiting.isEmpty current
+        (if first then replace else [])
+      applied := (applied ++ done).eraseDups
+      reachable := (reachable ++ reaching).eraseDups
+      unreachable := waiting
+      first := false
+    else
+      unreachable := (Bundle.clusters fresh).filterMap fun cluster =>
+        cluster.filter (!reaching.contains ·.name) |>.map Connections.waitingFor
+    let waiting := resolution.waiting ++ unreachable
+    if waiting.isEmpty then break
     if (← IO.monoMsNow) - started > waitLimit then
-      throw <| .userError <| "gave up after 5 minutes waiting to read:\n  " ++ "\n  ".intercalate resolution.waiting
-    if resolution.waiting != reported then
-      IO.print (String.join (resolution.waiting.map (s!"waiting to read {·}\n")))
+      throw <| .userError <| "gave up after 5 minutes waiting for:\n  " ++ "\n  ".intercalate waiting
+    if waiting != reported then
+      IO.print (String.join (waiting.map (s!"waiting for {·}\n")))
       (← IO.getStdout).flush
-      reported := resolution.waiting
+      reported := waiting
     IO.sleep 2000
   return ""
 

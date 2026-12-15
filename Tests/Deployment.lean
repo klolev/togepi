@@ -172,14 +172,14 @@ end Tests.Deployment
 namespace Tests.Deployment
 
 def staged : Manifest := .of ado
-  kubeconfig "eu" ado
+  cluster "eu" ado
     role
     namespaced "web" ado
       config "web"
       awaitReady
       web
   awaitReady
-  kubeconfig "us" ado
+  cluster "us" ado
     namespaced "web" web
 
 #guard staged.ordered.map (fun o => (toString o.id, o.stage)) ==
@@ -222,7 +222,7 @@ def foundations : Builder Unit := ado
   namespaced "operators" (app "operator")
 
 def layered : Manifest := .of ado
-  kubeconfig "mgmt" ado
+  cluster "mgmt" ado
     foundations
     awaitReady role
     namespaced "api" (app "api")

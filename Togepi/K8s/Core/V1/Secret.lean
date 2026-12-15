@@ -16,6 +16,9 @@ structure Secret (K : Type) (ns : Namespace) where
 instance : Kind (Secret K) := ⟨⟨"", "v1", "Secret"⟩⟩
 instance [Keys K] : HasKeys (Secret K) := ⟨K⟩
 
+def Cluster.fromSecret [Keys K] (name : String) (cluster : Cluster) (key : KeyRef (Secret K) ns) : Cluster :=
+  { name, connection := .secret cluster.name ns key.name (Keys.name key.key) }
+
 instance [Keys K] : Readable (Secret K) where
   Data := K
   decode secret := do

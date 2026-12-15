@@ -52,7 +52,7 @@ def dependencies (name : String) : List String :=
 #guard_msgs in
 example : Fleet Unit := ado
   let node ← mgmt.read rookNode
-  kubeconfig mgmt (namespaced "tenants" (config "capi"))
+  cluster mgmt (namespaced "tenants" (config "capi"))
 
 /-- error: `return` must be the last line of an ado block -/
 #guard_msgs in

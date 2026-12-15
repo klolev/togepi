@@ -5,7 +5,7 @@ import Togepi.Deployed
 open Lean Togepi
 
 def usage : String :=
-  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies> <manifest>...\n                                  drop kept CRD versions that no cluster of those manifests runs\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest>          compare a Manifest with what each of its clusters runs\n  togepi diff <manifest>          show what apply would change in the current kubeconfig context\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply take --context <name> to pick a kubeconfig context for manifests without kubeconfig blocks\nplan and apply take --against <revision> to compare with that revision instead of each cluster's record"
+  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies> <manifest>...\n                                  drop kept CRD versions that no cluster of those manifests runs\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest>          compare a Manifest with what each of its clusters runs\n  togepi diff <manifest>          show what apply would change in each cluster\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply reach named clusters through togepi.clusters.yaml (or $TOGEPI_CLUSTERS), which maps names to a context and kubeconfig:\n  prod:\n    context: prod-admin\n    kubeconfig: /path/to/kubeconfig\nmanifests without cluster blocks use the current context, or --context <name>\nplan and apply take --against <revision> to compare with that revision instead of each cluster's record"
 
 def libraryName (project : String) : String :=
   String.join <| (project.splitOn "-").map fun part => part.capitalize
@@ -89,7 +89,7 @@ unsafe def exportJson (name : String) : IO UInt32 := reporting do
 unsafe def planManifest (name : String) (context against : Option String) : IO UInt32 := do
   let mut refused := false
   try
-    let planned ← (← load Manifest ``Manifest name.toName).plan name context against
+    let planned ← (← load Manifest ``Manifest name.toName).plan name (← Connections.load context) against
     IO.print planned.report
     refused := !planned.problems.isEmpty
   catch e =>
@@ -122,9 +122,15 @@ unsafe def prune (name : String) (manifests : List String) : IO UInt32 := report
     | throw <| .userError "this project isn't committed to git, so togepi can't tell which versions are deployed"
   if manifests.isEmpty then
     throw <| .userError "name the manifests whose clusters run these dependencies: togepi prune <dependencies> <manifest>..."
+  let connections ← Connections.load none
   let clusters ← manifests.flatMapM fun manifest => do
-    return ((← load Manifest ``Manifest manifest.toName).targets none).map (·.2)
-  let records ← clusters.eraseDups.flatMapM fun cluster => do
+    let manifest ← load Manifest ``Manifest manifest.toName
+    let connections := manifest.connect connections
+    let (reached, unreachable) ← connections.reachAll (manifest.targets (← manifest.resolve connections).objects)
+    unless unreachable.isEmpty do
+      throw <| .userError s!"can't tell which versions run while waiting for {", ".intercalate unreachable}"
+    return reached.map (·.2)
+  let records ← (clusters.foldl (fun seen cluster => if seen.any (toString · == toString cluster) then seen else seen ++ [cluster]) []).flatMapM fun cluster => do
     return (← cluster.recordedCommits).map fun (record, commit) => (s!"{record} on {cluster}", commit)
   if records.isEmpty then
     throw <| .userError "nothing is recorded as deployed on those clusters, so pruning would remove every kept version"
@@ -147,9 +153,9 @@ unsafe def prune (name : String) (manifests : List String) : IO UInt32 := report
 unsafe def regenerate (name : String) : IO UInt32 := reporting do
   generateVendor (← load Dependencies ``Dependencies name.toName)
 
-unsafe def reconcile (action : Manifest → String → Option String → IO String) (name : String)
+unsafe def reconcile (action : Manifest → String → Connections → IO String) (name : String)
     (context : Option String := none) : IO UInt32 := reporting do
-  IO.print (← action (← load Manifest ``Manifest name.toName) name context)
+  IO.print (← action (← load Manifest ``Manifest name.toName) name (← Connections.load context))
 
 def options : List String → Option (Option String × Option String)
   | [] => some (none, none)
