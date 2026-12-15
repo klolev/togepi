@@ -74,10 +74,32 @@ def compared (deployed : State) (acknowledged : List ObjectId := []) : List Stri
 #guard (compared (deployedWidget "example.com/v1" "1.0.0" r#"{"size": "Huge", "type": "spur"}"#)).1 ==
   ["Widget prod/gear as deployed doesn't fit the current types: spec: size: expected one of Small, Large"]
 
-#guard ({ compared := [("prod", "93396aab65bde3669ac439da"), ("staging", "6d5e9c21b2144f")], steps := ["update Widget prod/gear"]
-          notes := ["staging was last applied from uncommitted changes, so its objects aren't checked"] } : Planned).report ==
-  "compared with 93396aab65bd on prod, 6d5e9c21b214 on staging, as deployed\nupdate Widget prod/gear\n\
-   note: staging was last applied from uncommitted changes, so its objects aren't checked\n"
+#guard ({ compared := [("prod", "at 93396aab65bd"), ("staging", "from its live objects")], steps := ["update Widget prod/gear"]
+          notes := ["a note"] } : Planned).report ==
+  "compared with what's deployed: prod at 93396aab65bd, staging from its live objects\nupdate Widget prod/gear\nnote: a note\n"
+
+def stamped (json : Json) (owner : String := "Tests.lab") : Json :=
+  let metadata := (json.getObjValD "metadata").setObjVal! "labels" (Json.mkObj [("togepi.dev/manifest", Json.str owner)])
+  (json.setObjVal! "metadata" metadata).setObjVal! "metadata"
+    (metadata.setObjVal! "managedFields" (Json.arr #[Json.mkObj [("manager", "togepi"), ("operation", "Apply")]]))
+
+def live : List Json :=
+  [ stamped (parse r#"{"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": "database"}}"#)
+  , stamped (parse r#"{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "data", "namespace": "database"}, "spec": {"storageClassName": "fast"}}"#)
+  , stamped (parse r#"{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "other", "namespace": "database"}}"#) "Tests.other"
+  , parse r#"{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "manual", "namespace": "database"}}"# ]
+
+def liveCompared (desired : List Json) (acknowledged : List ObjectId := []) : List String :=
+  let desired := (stateOf (exported desired)).toOption.getD []
+  let comparison := compare acknowledged (stateOfLive none "Tests.lab" live desired) desired
+  comparison.steps ++ comparison.problems
+
+#guard (stateOfLive none "Tests.lab" live []).map (·.id.name) == ["database", "data"]
+#guard liveCompared [live[0]!, live[1]!] == []
+#guard liveCompared [live[0]!] == ["removing PersistentVolumeClaim database/data deletes PersistentVolumeClaim database/data"]
+#guard liveCompared [] == ["removing Namespace database deletes PersistentVolumeClaim database/data",
+  "removing PersistentVolumeClaim database/data deletes PersistentVolumeClaim database/data"]
+#guard liveCompared [] ((ObjectId.ofJson? live[1]!).toList) == ["delete Namespace database"]
 
 #guard typedPlan [] [] == []
 #guard (Migration.generate {} (deployedWidget "example.com/v2beta1" "2.0.0" r#"{"size": "Small", "type": "spur"}"#)
