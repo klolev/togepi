@@ -611,11 +611,6 @@ def crdModule (moduleName : String) (crd : Json) (shared : Option (List (String 
       skipped := total.skipped ++ report.skipped }) {}
   return ⟨kind, header ++ "\n".intercalate (sections.map (·.1)), report, sections.flatMap (·.2.2)⟩
 
-def retainedModule (moduleName : String) (imports : List String) (entries : List (GVK × String × String)) : String :=
-  let items := entries.map fun (⟨group, version, kind⟩, origin, type) =>
-    s!"  ⟨⟨{literal group}, {literal version}, {literal kind}⟩, {literal origin}, fun json => toJson <$> (fromJson? json : Except String ({type} default))⟩"
-  String.join (("Togepi" :: imports).map (s!"import {·}\n")) ++ s!"open Lean (toJson fromJson?)\nopen Togepi\n\nnamespace {moduleName}\n\ndef retained : List Retained := [\n{",\n".intercalate items}]\n\nend {moduleName}\n"
-
 def gvk (object : Json) : Option GVK := do
   let apiVersion ← str? object "apiVersion"
   let kind ← str? object "kind"

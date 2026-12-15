@@ -1,7 +1,6 @@
 module
 
 public import Togepi.Core.KeyMap
-public import Togepi.Core.Kind
 
 @[expose] public section
 
@@ -33,12 +32,3 @@ def named [FromJson β] (key : String) (json : Json) (field : String) : Except S
   located field (KeyMap.ofNamedList key (json.getObjValD field))
 
 end Togepi.Decode
-
-namespace Togepi
-
-structure Retained where
-  gvk : GVK
-  version : String
-  normalize : Json → Except String Json
-
-end Togepi

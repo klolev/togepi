@@ -5,7 +5,7 @@ import Togepi.Deployed
 open Lean Togepi
 
 def usage : String :=
-  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies>     drop kept CRD versions that no deployed commit uses\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest>          compare a Manifest with its deployed commit (or --against <revision>)\n  togepi diff <manifest>          show what apply would change in the current kubeconfig context\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply take --context <name> to pick a kubeconfig context for manifests without kubeconfig blocks"
+  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies> <manifest>...\n                                  drop kept CRD versions that no cluster of those manifests runs\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest>          compare a Manifest with what each of its clusters runs\n  togepi diff <manifest>          show what apply would change in the current kubeconfig context\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply take --context <name> to pick a kubeconfig context for manifests without kubeconfig blocks\nplan and apply take --against <revision> to compare with that revision instead of each cluster's record"
 
 def libraryName (project : String) : String :=
   String.join <| (project.splitOn "-").map fun part => part.capitalize
@@ -59,30 +59,18 @@ unsafe def definingModule (decl : Name) (modules : Array (Name × System.FilePat
     if found then return some module
   return none
 
-unsafe def environment (decl : Name) (vendor : Bool := false) : IO Environment := do
+unsafe def load (α : Type) (typeName : Name) (decl : Name) : IO α := do
   initSearchPath (← findSysroot)
   let modules ← projectModules
   if modules.isEmpty then throw <| .userError "no built modules in this project; run `lake build` first"
   let some module ← definingModule decl modules
     | throw <| .userError s!"{decl} not found in this project's built modules; run `lake build` first"
   enableInitializersExecution
-  let extra : Array Import := if vendor && modules.any (·.1 == `Vendor) then #[{ module := `Vendor }] else #[]
-  importModules ((#[{ module }] : Array Import) ++ extra) {} (loadExts := true)
-
-unsafe def evaluate (env : Environment) (α : Type) (typeName : Expr) (decl : Name) : IO α := do
-  let some info := env.find? decl | throw <| .userError s!"{decl} not found"
-  unless info.type == typeName do
-    throw <| .userError s!"{decl} is a {info.type}, not a {typeName}"
+  let env ← importModules #[{ module }] {} (loadExts := true)
+  let some info := env.find? decl | throw <| .userError s!"{decl} not found in {module}"
+  unless info.type == .const typeName [] do
+    throw <| .userError s!"{decl} is a {info.type}, not a {typeName.getString!}"
   IO.ofExcept <| env.evalConst α {} decl
-
-unsafe def load (α : Type) (typeName : Name) (decl : Name) : IO α := do
-  evaluate (← environment decl) α (.const typeName []) decl
-
-unsafe def loadWithRetained (decl : Name) : IO (Manifest × List Retained) := do
-  let env ← environment decl (vendor := true)
-  let manifest ← evaluate env Manifest (.const ``Manifest []) decl
-  if (env.find? `Vendor.retained).isNone then return (manifest, [])
-  return (manifest, ← evaluate env (List Retained) (mkApp (.const ``List [0]) (.const ``Retained [])) `Vendor.retained)
 
 unsafe def reporting (action : IO Unit) : IO UInt32 := do
   try
@@ -101,12 +89,9 @@ unsafe def exportJson (name : String) : IO UInt32 := reporting do
 unsafe def planManifest (name : String) (context against : Option String) : IO UInt32 := do
   let mut refused := false
   try
-    let (manifest, retained) ← loadWithRetained name.toName
-    match ← manifest.plan name context against retained with
-    | none => throw <| .userError "no deployed commit is recorded and no --against revision was given"
-    | some planned =>
-      IO.print planned.report
-      refused := !planned.problems.isEmpty
+    let planned ← (← load Manifest ``Manifest name.toName).plan name context against
+    IO.print planned.report
+    refused := !planned.problems.isEmpty
   catch e =>
     IO.eprintln s!"togepi: {e}"
     return 1
@@ -131,18 +116,27 @@ unsafe def update (name : String) : IO UInt32 := reporting do
     (← advanceHistory dependencies previous (← readLock "togepi.lock") (← History.read historyFile) cache)
   generateVendor dependencies
 
-unsafe def prune (name : String) : IO UInt32 := reporting do
+unsafe def prune (name : String) (manifests : List String) : IO UInt32 := reporting do
   let dependencies ← load Dependencies ``Dependencies name.toName
   let some repository ← Repository.current
     | throw <| .userError "this project isn't committed to git, so togepi can't tell which versions are deployed"
+  if manifests.isEmpty then
+    throw <| .userError "name the manifests whose clusters run these dependencies: togepi prune <dependencies> <manifest>..."
+  let clusters ← manifests.flatMapM fun manifest => do
+    return ((← load Manifest ``Manifest manifest.toName).targets none).map (·.2)
+  let records ← clusters.eraseDups.flatMapM fun cluster => do
+    return (← cluster.recordedCommits).map fun (record, commit) => (s!"{record} on {cluster}", commit)
+  if records.isEmpty then
+    throw <| .userError "nothing is recorded as deployed on those clusters, so pruning would remove every kept version"
+  if let some (record, _) := records.find? (·.2.isEmpty) then
+    throw <| .userError s!"{record} was applied from uncommitted changes, so togepi can't tell which versions it runs"
   fetchDeployed
-  let commits := ((← git #["for-each-ref", "--format=%(objectname)", "refs/togepi/deployed"]).splitOn "\n").filter (!·.isEmpty)
-  if commits.isEmpty then
-    throw <| .userError "nothing is recorded as deployed, so pruning would remove every kept version; apply first"
-  let used ← commits.mapM fun commit => do
+  let used ← records.flatMapM fun (record, commit) => do
+    unless ← available commit do
+      throw <| .userError s!"{record} names {commit.take 12}, which isn't in this repository: fetch it first"
     let some text ← gitOutput #["show", s!"{commit}:{repository.project}togepi.lock"] | return []
     return (← parseLock text s!"togepi.lock at {commit.take 12}").map fun (dependency, entry) => (dependency, entry.version)
-  let (kept, removed) ← pruneHistory dependencies (← readLock "togepi.lock") used.flatten (← History.read historyFile) cache
+  let (kept, removed) ← pruneHistory dependencies (← readLock "togepi.lock") used (← History.read historyFile) cache
   if removed.isEmpty then
     IO.println "every kept version is still deployed"
     return
@@ -157,22 +151,25 @@ unsafe def reconcile (action : Manifest → String → Option String → IO Stri
     (context : Option String := none) : IO UInt32 := reporting do
   IO.print (← action (← load Manifest ``Manifest name.toName) name context)
 
-unsafe def deploy (name : String) (context : Option String) : IO UInt32 := reporting do
-  let (manifest, retained) ← loadWithRetained name.toName
-  IO.print (← manifest.deploy name context retained)
+def options : List String → Option (Option String × Option String)
+  | [] => some (none, none)
+  | "--context" :: context :: rest => do let (_, against) ← options rest; return (some context, against)
+  | "--against" :: revision :: rest => do let (context, _) ← options rest; return (context, some revision)
+  | _ => none
 
 unsafe def main : List String → IO UInt32
   | ["init", project] => initProject project
   | ["update", name] => update name
   | ["generate", name] => regenerate name
-  | ["prune", name] => prune name
+  | "prune" :: name :: manifests => prune name manifests
   | ["export", name] => exportManifest name
   | ["export", name, "--json"] => exportJson name
-  | ["plan", name] => planManifest name none none
-  | ["plan", name, "--against", revision] => planManifest name none revision
-  | ["plan", name, "--context", context] => planManifest name context none
   | ["diff", name] => reconcile Manifest.diff name
   | ["diff", name, "--context", context] => reconcile Manifest.diff name context
-  | ["apply", name] => deploy name none
-  | ["apply", name, "--context", context] => deploy name context
+  | "plan" :: name :: flags => match options flags with
+    | some (context, against) => planManifest name context against
+    | none => do IO.eprintln usage; return 1
+  | "apply" :: name :: flags => match options flags with
+    | some (context, against) => reconcile (fun manifest owner context => manifest.deploy owner context against) name context
+    | none => do IO.eprintln usage; return 1
   | _ => do IO.eprintln usage; return 1

@@ -97,13 +97,18 @@ structure Plan (policy : Policy) (deployed manifest : State) where
   steps : Steps policy deployed final
   reaches : final.same manifest = true
 
+def Key.describe (key : Key) : String :=
+  match key.1 with
+  | some cluster => s!"{key.2} on {cluster}"
+  | none => toString key.2
+
 def Step.describe {policy : Policy} {first second : State} : Step policy first second → String
-  | .create entry .. => s!"create {entry.id}"
-  | .update entry .. => s!"update {entry.id}"
-  | .replace entry previous .. => s!"replace {entry.id}: {"; ".intercalate (previous.changes entry)}"
-  | .delete key .. => s!"delete {key.2}"
-  | .orphan key .. => s!"delete {key.2}, keeping what it owns"
-  | .await key .. => s!"wait for {key.2}"
+  | .create entry .. => s!"create {entry.key.describe}"
+  | .update entry .. => s!"update {entry.key.describe}"
+  | .replace entry previous .. => s!"replace {entry.key.describe}: {"; ".intercalate (previous.changes entry)}"
+  | .delete key .. => s!"delete {key.describe}"
+  | .orphan key .. => s!"delete {key.describe}, keeping what it owns"
+  | .await key .. => s!"wait for {key.describe}"
 
 def Step.replaced {policy : Policy} {first second : State} : Step policy first second → Option Key
   | .replace entry .. => some entry.key
