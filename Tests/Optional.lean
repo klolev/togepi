@@ -1,4 +1,5 @@
 import Togepi
+open Lean (Json toJson)
 
 namespace Tests.Optional
 
@@ -45,6 +46,19 @@ structure Deep where
 #guard ({ spec.inner.cidr := "a", spec.count := 2 } : Deep) ==
   { spec := some { inner := some { cidr := some "a" }, count := some 2 } }
 #guard ({ ({} : Deep) with name := "updated" } : Deep).name == "updated"
+
+structure Listed where
+  items : Option (List Inner) := none
+  keyed : Option (KeyMap String) := none
+  scalar : Option Scalar := none
+  inner : Option Listed := none
+
+def listed : Listed := { items := [{ cidr := "a" }], keyed := { "a" := "b" }, scalar := true, inner.items := [], inner.scalar := 0.5 }
+
+#guard listed.items == some [{ cidr := some "a" }]
+#guard (listed.inner.bind (·.items)) == some []
+#guard toJson listed.scalar == true && (listed.inner.bind (·.scalar)).map (toJson · |>.compress) == some "0.5"
+#guard match [1, 2] with | [first, _] => first == 1 | _ => false
 
 end
 

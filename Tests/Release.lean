@@ -44,6 +44,9 @@ def manifest : Manifest := .of ado
 #guard manifest.bundle.objects.filterMap (fun o => o.chart.map fun chart => (toString o.id, chart.release)) ==
   [("Secret apps/gizmo-login", "gizmo"), ("Secret other/second-login", "second")]
 
+#guard Helm.overlaid (json% { "a": { "b": 1, "c": 2 }, "d": [1] }) (json% { "a": { "b": "x" }, "d": null, "e": true })
+  == json% { "a": { "b": "x", "c": 2 }, "d": null, "e": true }
+
 def besideRead : Manifest := .of ado
   cluster Tests.Read.mgmt ado
     namespaced "tenants" (config "capi")

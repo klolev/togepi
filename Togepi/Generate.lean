@@ -103,6 +103,8 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
     let some locked := lock.lookup name | throw <| .userError s!"{name} is not in togepi.lock; run togepi update"
     return (name, d, locked, ← contentOf cache name d locked)
   let mut modules := #[]
+  let mut used : List String := []
+  let schemas := Schemas.load (Schemas.definitionsSource (contents.flatMap (·.2.2.2.crds)))
   if contents.any fun (_, _, _, content) => content matches .chart .. then
     if contents.any (Codegen.pascal ·.1 == "Schemas") then throw <| .userError "a dependency can't be named schemas next to a chart"
     let definitions := Schemas.definitionsSource (contents.flatMap (·.2.2.2.crds))
@@ -154,7 +156,9 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
       let data := package.toJson.compress
       IO.FS.createDirAll directory
       IO.FS.writeFile (directory / "chart.json") data
-      IO.FS.writeFile (directory / "Values.lean") (← IO.ofExcept ((Codegen.valuesModule moduleName package).mapError (s!"{name}: {·}")))
+      let values ← IO.ofExcept ((Codegen.valuesModule moduleName package schemas).mapError (s!"{name}: {·}"))
+      IO.FS.writeFile (directory / "Values.lean") values.source
+      used := used ++ values.definitions
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") (Codegen.releaseModule moduleName name locked.version
         s!"{Codegen.pascal name}/chart.json" (hash data) (package.calls "lookup"))
       modules := modules.push moduleName |>.push s!"{moduleName}.Values"
@@ -162,6 +166,10 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
       let source ← IO.ofExcept ((Codegen.bundleModule moduleName text objects d.substituteVars locked.version).mapError (s!"{name}: {·}"))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
       modules := modules.push moduleName
+  if contents.any fun (_, _, _, content) => content matches .chart .. then
+    IO.FS.createDirAll (output / "Schemas")
+    IO.FS.writeFile (output / "Schemas" / "Kubernetes.lean") (schemas.typesModule used.eraseDups)
+    modules := modules.push "Vendor.Schemas.Kubernetes"
   IO.FS.writeFile (output.withExtension "lean") (String.join (modules.toList.map (s!"import {·}\n")))
   return modules.toList
 

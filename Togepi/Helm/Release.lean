@@ -57,7 +57,13 @@ def Packaged.objects (chart : Packaged) (values : Json) (name : String) (capabil
             render := rendered ∘ some }
         problems := if id.isCustomResourceDefinition then [] else ((chart.schemas.check json).getD []).map (s!"{id}: {·}") }
 
-def Packaged.release (chart : Packaged) (values : Json) (name : String) (capabilities : Capabilities) : Namespaced Unit :=
-  fun ns => Builder.emit (chart.objects values name capabilities ns)
+partial def overlaid (values raw : Json) : Json :=
+  match values, raw with
+  | .obj fields, .obj others => .obj (others.foldl (init := fields) fun fields key value =>
+      fields.insert key (((fields.get? key).map (overlaid · value)).getD value))
+  | _, _ => raw
+
+def Packaged.release (chart : Packaged) (values : Json) (name : String) (capabilities : Capabilities) (raw : Json := .null) : Namespaced Unit :=
+  fun ns => Builder.emit (chart.objects (if raw == .null then values else overlaid values raw) name capabilities ns)
 
 end Togepi.Helm

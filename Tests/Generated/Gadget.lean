@@ -5,9 +5,9 @@ open Togepi
 namespace Tests.Generated.Gadget
 
 structure ValuesCache where
-  enabled : Option Json := none
-  path : Option Json := none
-  size : Option Json := none
+  enabled : Option Bool := none
+  path : Option Scalar := none
+  size : Option String := none
 
 instance : ToJson ValuesCache where
   toJson value := Json.mkObj ([
@@ -23,7 +23,7 @@ instance : ToJson ValuesExtra where
     optionalField "hosts" value.hosts].filterMap id)
 
 structure ValuesGlobal where
-  region : Option Json := none
+  region : Option Scalar := none
 
 instance : ToJson ValuesGlobal where
   toJson value := Json.mkObj ([
@@ -31,8 +31,8 @@ instance : ToJson ValuesGlobal where
 
 structure ValuesImage where
   digest : Option Json := none
-  repository : Option Json := none
-  tag : Option Json := none
+  repository : Option String := none
+  tag : Option Scalar := none
 
 instance : ToJson ValuesImage where
   toJson value := Json.mkObj ([
@@ -41,14 +41,14 @@ instance : ToJson ValuesImage where
     optionalField "tag" value.tag].filterMap id)
 
 structure ValuesLeft where
-  size : Option Json := none
+  size : Option Scalar := none
 
 instance : ToJson ValuesLeft where
   toJson value := Json.mkObj ([
     optionalField "size" value.size].filterMap id)
 
 structure ValuesLogging where
-  level : Option Json := none
+  level : Option Scalar := none
 
 instance : ToJson ValuesLogging where
   toJson value := Json.mkObj ([
@@ -56,7 +56,7 @@ instance : ToJson ValuesLogging where
 
 structure ValuesMetrics where
   enabled : Option Json := none
-  port : Option Json := none
+  port : Option Scalar := none
 
 instance : ToJson ValuesMetrics where
   toJson value := Json.mkObj ([
@@ -84,7 +84,7 @@ instance : ToString ValuesMode where
     | .safe => "safe"
 
 structure ValuesProbesReadiness where
-  period : Option Json := none
+  period : Option Scalar := none
 
 instance : ToJson ValuesProbesReadiness where
   toJson value := Json.mkObj ([
@@ -100,14 +100,14 @@ instance : ToJson ValuesProbes where
     optionalField "readiness" value.readiness].filterMap id)
 
 structure ValuesRight where
-  size : Option Json := none
+  size : Option Scalar := none
 
 instance : ToJson ValuesRight where
   toJson value := Json.mkObj ([
     optionalField "size" value.size].filterMap id)
 
 structure ValuesScript where
-  greeting : Option Json := none
+  greeting : Option Scalar := none
 
 instance : ToJson ValuesScript where
   toJson value := Json.mkObj ([
@@ -123,7 +123,7 @@ instance : ToJson ValuesService where
 structure Values where
   arguments : Option (List String) := none
   cache : Option ValuesCache := none
-  config : Option Json := none
+  config : Option String := none
   extra : Option ValuesExtra := none
   global : Option ValuesGlobal := none
   image : Option ValuesImage := none

@@ -49,14 +49,63 @@ inductive Origin
   | path (path : List String)
   | record (fields : List (String × List Origin))
   | text (value : String)
+  | key (path : List String)
+  | element (path : List String)
+  | printed (text : String)
   deriving BEq, Inhabited, Repr
 
 abbrev Origins := List Origin
 
+inductive Use
+  | printed | serialized | key | element | entry
+  deriving BEq, Repr
+
+structure Mark where
+  use : Use
+  path : List String
+  deriving BEq, Repr
+
+def Mark.text (mark : Mark) : String :=
+  let use := match mark.use with | .printed => "p" | .serialized => "s" | .key => "k" | .element => "e" | .entry => "y"
+  s!"\x01{"\x02".intercalate (use :: mark.path)}\x01"
+
+def marksIn (text : String) : List Mark × String :=
+  let parts := (text.splitOn "\x01").zipIdx
+  (parts.filterMap fun (part, index) =>
+    if index % 2 == 0 then none else match part.splitOn "\x02" with
+      | "p" :: path => some ⟨.printed, path⟩
+      | "s" :: path => some ⟨.serialized, path⟩
+      | "k" :: path => some ⟨.key, path⟩
+      | "e" :: path => some ⟨.element, path⟩
+      | "y" :: path => some ⟨.entry, path⟩
+      | _ => none,
+   String.join (parts.filterMap fun (part, index) => if index % 2 == 0 then some part else none))
+
+def unknownText : String := "\x03"
+
+def alternative : String := "\x04"
+
+def shown (origins : Origins) (use : Use := .printed) : String :=
+  let marks := origins.filterMap fun
+    | .path path => some (Mark.text ⟨use, path⟩)
+    | .key path => some (Mark.text ⟨.key, path⟩)
+    | .element path => some (Mark.text ⟨if use == .serialized then .entry else .element, path⟩)
+    | .printed text => some text
+    | _ => none
+  if !marks.isEmpty then String.join marks
+  else (origins.findSome? fun | .text text => some text | _ => none).getD unknownText
+
+partial def unprinted (origins : Origins) : Origins :=
+  origins.filterMap fun
+    | .printed _ => none
+    | .record fields => some (.record (fields.map fun (name, value) => (name, unprinted value)))
+    | origin => some origin
+
 structure Reading where
   shape : Shape := .empty
   variables : List (String × Origins) := []
-  visited : List (String × Origins) := []
+  visited : List ((String × Origins) × String) := []
+  output : String := ""
 
 structure Sources where
   definitions : List (String × List Node)
@@ -98,7 +147,12 @@ def selectAny (origins keys : Origins) : ReadM Origins := do
 
 def elements (origins : Origins) : ReadM Origins := do
   release (origins.filter fun | .record _ => false | _ => true)
-  return joined (origins.flatMap fun | .record fields => fields.map (·.2) | _ => [])
+  return joined (origins.flatMap fun
+    | .record fields => fields.map (·.2)
+    | .path path => [[.element path]]
+    | _ => [])
+
+def keyOrigins (origins : Origins) : Origins := origins.filterMap fun | .path path => some (.key path) | _ => none
 
 def numbered (items : List Origins) : Origins := [.record (items.zipIdx.map fun (item, index) => (toString index, item))]
 
@@ -125,8 +179,23 @@ def tests : List String :=
   ["not", "eq", "ne", "lt", "le", "gt", "ge", "empty", "kindIs", "kindOf", "typeIs", "typeOf", "typeIsLike", "fail"]
 
 def forwarding : List String :=
-  ["default", "coalesce", "or", "and", "ternary", "required", "deepCopy", "mustDeepCopy", "merge", "mustMerge",
+  ["default", "coalesce", "or", "required", "deepCopy", "mustDeepCopy", "merge", "mustMerge",
    "mergeOverwrite", "mustMergeOverwrite"]
+
+def serializing : List String :=
+  ["toYaml", "toYamlPretty", "mustToYaml", "toJson", "mustToJson", "toRawJson", "mustToRawJson", "toPrettyJson", "mustToPrettyJson"]
+
+def keeping : List String :=
+  ["toString", "int", "int64", "float64", "trim", "trimAll", "trimSuffix", "trimPrefix", "trunc", "lower", "upper",
+   "replace", "nospace"]
+
+def embedding : List String := ["printf", "print", "println", "b64enc", "sha256sum", "sha1sum", "title", "join", "cat"]
+
+def indented (count : Nat) (text : String) : String :=
+  let margin := "".pushn ' ' count
+  margin ++ text.replace "\n" ("\n" ++ margin)
+
+def write (text : String) : ReadM Unit := modify fun s => { s with output := s.output ++ text }
 
 mutual
 
@@ -156,22 +225,31 @@ partial def evaluate (dot : Origins) : Expression → ReadM Origins
     let changed := origins.map (withField key values)
     update name fun _ => changed
     return changed
+  | .call "nindent" [count, value] => do return [.printed ("\n" ++ (← moved count value))]
+  | .call "indent" [count, value] => do return [.printed (← moved count value)]
   | .call function arguments => do apply function (← arguments.mapM (evaluate dot))
+where
+  moved (count value : Expression) : ReadM String := do
+    let origins ← evaluate dot value
+    release origins
+    match count with
+    | .constant (.integer count) => return indented count.toNat (shown origins)
+    | count => release (← evaluate dot count); return unknownText
 
 partial def apply : String → List Origins → ReadM Origins
   | "include", names :: context => do
     let names := names.filterMap fun | .text name => some name | _ => none
     if names.isEmpty then release (joined context)
-    for name in names do
-      for body in ((← read).definitions.filter (·.1 == name)).map (·.2) do enter name (joined context) body
-    return []
+    let texts ← names.flatMapM fun name => do
+      ((← read).definitions.filter (·.1 == name)).mapM fun (_, body) => enter name (joined context) body
+    return [.printed (String.join texts)]
   | "tpl", [templates, context] => do
     release templates
-    for template in templates do
-      if let .file chart name := template then
-        if let some (_, _, source) := (← read).files.find? fun (owner, file, _) => owner == chart && file == name then
-          enter s!"{chart}/{name}" context (← (Template.parse source).mapError (s!"{name}: {·}")).nodes
-    return []
+    let files ← templates.filterMapM fun template => do
+      let .file chart name := template | return none
+      let some (_, _, source) := (← read).files.find? fun (owner, file, _) => owner == chart && file == name | return none
+      some <$> enter s!"{chart}/{name}" context (← (Template.parse source).mapError (s!"{name}: {·}")).nodes
+    return [.printed (if files.isEmpty then shown templates else String.join files)]
   | "dict", arguments => do return [.record (← pairs arguments)]
   | "list", arguments | "tuple", arguments => pure (numbered arguments)
   | "index", target :: keys => keys.foldlM selectAny target
@@ -184,9 +262,15 @@ partial def apply : String → List Origins → ReadM Origins
       names.mapM fun name => return (name, ← select target name))]
   | "omit", target :: _ | "unset", target :: _ => pure target
   | "first", [target] | "last", [target] => elements target
+  | "ternary", [yes, no, _] => return join yes no
+  | "and", arguments => return arguments.getLastD []
   | function, arguments => do
     if forwarding.contains function then return joined arguments
     unless tests.contains function do release (joined arguments)
+    if serializing.contains function then return [.printed (shown (joined arguments) .serialized)]
+    if ["quote", "squote"].contains function then return [.printed s!"\"{shown (joined arguments)}\""]
+    if keeping.contains function then return [.printed (shown (arguments.getLastD []))]
+    if embedding.contains function then return [.printed (String.join (arguments.map shown) ++ unknownText)]
     return []
 where
   pairs : List Origins → ReadM (List (String × Origins))
@@ -194,18 +278,21 @@ where
     | _ :: value :: rest => do release value; pairs rest
     | _ => pure []
 
-partial def enter (name : String) (context : Origins) (body : List Node) : ReadM Unit := do
-  if (← get).visited.contains (name, context) then return
-  let variables := (← get).variables
-  modify fun s => { s with visited := (name, context) :: s.visited, variables := [("", context)] }
+partial def enter (name : String) (context : Origins) (body : List Node) : ReadM String := do
+  let context := unprinted context
+  if let some text := (← get).visited.lookup (name, context) then return text
+  let { variables, output, .. } ← get
+  modify fun s => { s with visited := ((name, context), "") :: s.visited, variables := [("", context)], output := "" }
   run context body
-  modify fun s => { s with variables }
+  modifyGet fun s => (s.output, { s with
+    variables, output, visited := s.visited.map fun (visit, text) => (visit, if visit == (name, context) then s.output else text) })
 
 partial def run (dot : Origins) (body : List Node) : ReadM Unit :=
   for node in body do
     match node with
-    | .text _ | .documents _ | .leave _ => pure ()
-    | .output value => discard <| evaluate dot value
+    | .documents _ | .leave _ => pure ()
+    | .text text => write text
+    | .output value => do write (shown (← evaluate dot value))
     | .declare name value => do declare name (← evaluate dot value)
     | .assign name value => do let value ← evaluate dot value; update name (join · value)
     | .block kind names subject body otherwise => within do
@@ -213,10 +300,18 @@ partial def run (dot : Origins) (body : List Node) : ReadM Unit :=
       let inner ← if kind == .range then elements subject else pure subject
       match names with
       | [name] => declare name inner
-      | [_, name] => declare name inner
+      | [key, name] => do declare key (keyOrigins subject); declare name inner
       | _ => pure ()
+      let taken : ReadM String := modifyGet fun s => (s.output, { s with output := "" })
+      let before ← taken
       within (run (if kind == .if then dot else inner) body)
-      within (run dot otherwise)
+      let first ← taken
+      unless otherwise.isEmpty do within (run dot otherwise)
+      let second ← taken
+      let line := (before.takeEndWhile (· != '\n')).toString
+      let between := if otherwise.isEmpty then "" else if !first.contains '\n' then alternative
+        else "\n" ++ if line.startsWith "---" then "" else line
+      write (before ++ first ++ between ++ second)
 
 end
 
@@ -226,19 +321,22 @@ partial def embedded : Json → List Parsed
   | .obj fields => fields.toList.flatMap (embedded ·.2)
   | _ => []
 
-def shapeOf (package : Package) : Except String Shape := do
+structure Read where
+  shape : Shape
+  pages : List String
+
+def readPackage (package : Package) : Except String Read := do
   let charts := package.all
   let sources : Sources :=
     { definitions := charts.flatMap fun (_, chart) => chart.definitions.map fun (name, body) => ((name.splitOn "\x00").getLastD "", body)
       files := charts.flatMap fun (path, chart) => chart.files.map fun (name, text) => (path, name, text) }
-  let readAll : ReadM Unit := do
-    for (path, chart) in charts do
-      for condition in chart.conditions do modify fun s => { s with shape := s.shape.adjust id (path.dropLast ++ condition) }
-      for tag in chart.tags do modify fun s => { s with shape := s.shape.adjust id ["tags", tag] }
-      let bodies := chart.templates.map (·.2) ++ (embedded chart.values).map (·.nodes)
-      for (body, index) in bodies.zipIdx do enter s!"{path}#{index}" [.root path] body
-  let ((), reading) ← (readAll.run sources).run {}
-  return charts.foldl (fun shape (path, chart) => shape.adjust (·.addKeys chart.values) path) reading.shape
+  let readAll : ReadM (List String) := charts.flatMapM fun (path, chart) => do
+    for condition in chart.conditions do modify fun s => { s with shape := s.shape.adjust id (path.dropLast ++ condition) }
+    for tag in chart.tags do modify fun s => { s with shape := s.shape.adjust id ["tags", tag] }
+    let bodies := chart.templates.map (·.2) ++ (embedded chart.values).map (·.nodes)
+    bodies.zipIdx.mapM fun (body, index) => enter s!"{path}#{index}" [.root path] body
+  let (pages, reading) ← (readAll.run sources).run {}
+  return { pages, shape := charts.foldl (fun shape (path, chart) => shape.adjust (·.addKeys chart.values) path) reading.shape }
 
 end Reader
 

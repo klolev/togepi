@@ -319,13 +319,14 @@ structure State where
   scope : String := ""
   version : String := ""
   history : Bool := false
+  anywhere : Bool := false
   known : List (String × String) := []
   shared : List (String × String) := []
 
 abbrev GenM := StateM State
 
 def structural : List String :=
-  [ "type", "properties", "items", "additionalProperties", "required", "enum", "x-kubernetes-int-or-string"
+  [ "type", "x-togepi-type", "properties", "items", "additionalProperties", "required", "enum", "x-kubernetes-int-or-string"
   , "x-kubernetes-list-type", "x-kubernetes-list-map-keys" ]
 
 partial def shape : Json → Json
@@ -337,10 +338,12 @@ partial def shape : Json → Json
   | json => json
 
 def shapeKey (path : String) (excluded : List String) (schema : Json) : GenM String :=
-  return s!"{(← get).version}|{path}|{excluded}|{(shape schema).compress}"
+  return s!"{(← get).version}|{if (← get).anywhere then "" else path}|{excluded}|{(shape schema).compress}"
 
 def remember (key name : String) : GenM Unit :=
-  modify fun s => { s with known := (key, s!"{s.scope}.{name}") :: s.known }
+  modify fun s => { s with
+    known := (key, s!"{s.scope}.{name}") :: s.known
+    shared := if s.anywhere then (key, name) :: s.shared else s.shared }
 
 def freshName (base : String) : GenM String := do
   let names := (← get).names
@@ -452,6 +455,7 @@ mutual
 
 partial def fieldType (owner : String) (field : String) (schema : Json) (path : String) (nested := false) : GenM FieldType := do
   if bool? schema "x-kubernetes-int-or-string" then return { type := "IntOrString" }
+  if let some type := str? schema "x-togepi-type" then return { type }
   match str? schema "type" with
   | some "string" =>
     match (schema.getObjValAs? (List String) "enum").toOption with
@@ -644,11 +648,11 @@ def pinModule (moduleName version : String) (image : Option Image) : String :=
   s!"import Togepi\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}{image}end {moduleName}\n"
 
 def releaseModule (moduleName name version data : String) (digest : UInt64) (lookup : Bool) : String :=
-  s!"import Togepi.Helm\nimport {moduleName}.Values\nimport Vendor.Schemas\nopen Lean (toJson)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}" ++
+  s!"import Togepi.Helm\nimport {moduleName}.Values\nimport Vendor.Schemas\nopen Lean (Json toJson)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}" ++
   s!"def chart : Helm.Packaged where\n  package := Helm.Package.load (include_str {literal data}) -- {digest}\n" ++
   s!"  schemas := Vendor.schemas\n  lookup := {lookup}\n\n" ++
-  s!"def release (values : Values := \{}) (name : String := {literal name}) (capabilities : Helm.Capabilities := \{}) : Namespaced Unit :=\n" ++
-  s!"  chart.release (toJson values) name capabilities\n\nend {moduleName}\n"
+  s!"def release (values : Values := \{}) (name : String := {literal name}) (capabilities : Helm.Capabilities := \{})\n    (raw : Json := .null) : Namespaced Unit :=\n" ++
+  s!"  chart.release (toJson values) name capabilities raw\n\nend {moduleName}\n"
 
 def schemasModule (digest : UInt64) : String :=
   s!"import Togepi.Schema\nopen Togepi\n\nnamespace Vendor\n\ndef schemas : Schemas := .load (include_str \"Schemas.json\") -- {digest}\n\nend Vendor\n"

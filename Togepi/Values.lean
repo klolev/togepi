@@ -1,6 +1,6 @@
 module
 
-public import Togepi.Chart
+public import Togepi.Placement
 public import Togepi.Codegen
 public import Togepi.Resolve
 
@@ -21,6 +21,8 @@ def types (schema : Json) : List String :=
     | _ => if (Codegen.obj? schema "properties").isSome then ["object"]
       else if (Codegen.obj? schema "enum").isSome then ["string"] else []
   named.filter (· != "null")
+
+def ambiguous : Json := Json.mkObj [("ambiguous", .bool true)]
 
 def known (schema : Json) : List (String × Json) :=
   match Codegen.obj? schema "known" with
@@ -51,14 +53,17 @@ partial def normalize (document : Json) (followed : List String) (schema : Json)
         ++ (if closed then [("properties", properties), ("required", toJson (Codegen.required schema))] else [])
         ++ ((object? additional).map fun values => ("additionalProperties", normalized values)).toList ++ described)
     | [type] => Json.mkObj ([("type", .str type)] ++ described)
-    | [first, second] =>
-      if [first, second].contains "integer" && [first, second].contains "string"
-      then Json.mkObj ([("x-kubernetes-int-or-string", .bool true)] ++ described) else .null
-    | _ =>
+    | several@(_ :: _) =>
+      if several.length == 2 && several.contains "integer" && several.contains "string"
+      then Json.mkObj ([("x-kubernetes-int-or-string", .bool true)] ++ described)
+      else if several.all ["string", "boolean", "integer", "number"].contains then Json.mkObj ([("x-togepi-type", .str "Scalar")] ++ described)
+      else ambiguous
+    | [] =>
       let alternatives := ["anyOf", "oneOf", "allOf"].flatMap fun key => (schema.getObjValAs? (List Json) key).toOption.getD []
       match (alternatives.map normalized).eraseDups with
       | [alternative] => alternative
-      | _ => .null
+      | [] => .null
+      | _ => ambiguous
 
 def graft (schema part : Json) : List String → Json
   | [] => part
@@ -70,15 +75,62 @@ def graft (schema part : Json) : List String → Json
     let schema := (object? schema).getD (Json.mkObj [("type", .str "object")])
     update "known" (if (Codegen.obj? schema "properties").isSome then update "properties" schema else schema)
 
+def fieldsOf (shape : Shape) (schema : Json) : List (String × Shape × Json) :=
+  let described := known schema
+  let names := described.map (·.1) ++ (if (Codegen.obj? schema "properties").isSome then [] else
+    (shape.fields.map (·.1)).filter fun field => !described.any (·.1 == field))
+  (names.mergeSort (· ≤ ·)).map fun field =>
+    (field, (shape.fields.lookup field).getD .empty, (described.lookup field).getD .null)
+
+def isRecord (shape : Shape) (schema : Json) : Bool :=
+  !Codegen.bool? schema "inferred" && (!(Codegen.properties schema).isEmpty ||
+    !shape.opened && !(shape.fields.isEmpty && (known schema).isEmpty) && (schema == .null || schema == ambiguous
+      || Codegen.str? schema "type" == some "object" && (Codegen.obj? schema "additionalProperties").isNone))
+
+partial def untyped (shape : Shape) (schema : Json) (path : List String := []) : List (List String × Json) :=
+  (fieldsOf shape schema).flatMap fun (field, shape, schema) =>
+    if isRecord shape schema then untyped shape schema (path ++ [field]) else
+    let loose (schema : Json) := schema == .null || Codegen.str? schema "type" == some "object"
+      && (Codegen.obj? schema "additionalProperties").isNone && !Schemas.isStructure schema
+    let listed := Codegen.str? schema "type" == some "array" && (loose (schema.getObjValD "items") || schema.getObjValD "items" == ambiguous)
+    if loose schema || listed then [(path ++ [field], schema)] else []
+
+partial def defaults (package : Helm.Package) : Json :=
+  let children := Json.mkObj (package.children.map fun child => (child.name, defaults child))
+  over children package.values
+where
+  over (below above : Json) : Json :=
+    match below, above with
+    | .obj fields, .obj others => Json.mkObj ((fields.toList.filter fun (key, _) => !others.contains key)
+        ++ others.toList.map fun (key, value) => (key, over ((fields.get? key).getD .null) value))
+    | below, .null => below
+    | _, above => above
+
+def inferred (schemas : Schemas) (package : Helm.Package) (pages : List String) (shape : Shape) (schema : Json) : Json :=
+  let values := defaults package
+  let default (path : List String) : Json := path.foldl (fun json name => json.getObjValD name) values
+  let evidence := (pages.flatMap (Placement.evidenceIn schemas fun path => (default path).getStr?.toOption))
+    |>.foldl (init := (∅ : Std.HashMap (List String) (List Placement.Evidence))) fun known (path, evidence) =>
+      known.insert path (evidence :: known.getD path [])
+  let names := schemas.definitionNames
+  let switches := package.all.flatMap fun (path, chart) => chart.conditions.map (path.dropLast ++ ·) ++ chart.tags.map (["tags", ·])
+  (untyped shape schema).foldl (init := schema) fun known (path, declared) =>
+    let found := Placement.decide schemas (default path) (evidence.getD path [])
+    match if switches.contains path then some (Placement.ofType "boolean") else found with
+    | none => known
+    | some found =>
+      let found := schemas.typed names found
+      let agrees := match Codegen.str? declared "type" with
+        | some "array" => Codegen.str? found "type" == some "array"
+        | some _ => (Codegen.str? found "type").all (· == "object")
+        | none => true
+      let described := (Codegen.str? declared "description").map Json.str
+      if agrees then graft known ((described.map (found.setObjVal! "description" ·)).getD found) path else known
+
 open Codegen in
 partial def record (name : String) (shape : Shape) (schema : Json) (path : String) : GenM Unit := do
-  let described := known schema
-  let names := described.map (·.1) ++ (if (obj? schema "properties").isSome then [] else
-    (shape.fields.map (·.1)).filter fun field => !described.any (·.1 == field))
-  let fields ← (names.mergeSort (· ≤ ·)).mapM fun field => do
-    let inner := ((shape.fields.lookup field).getD .empty)
-    let schema := (described.lookup field).getD .null
-    return (field, schema, ← fieldType name field inner schema s!"{path}.{field}")
+  let fields ← (fieldsOf shape schema).mapM fun (field, shape, schema) => do
+    return (field, schema, ← fieldType name field shape schema s!"{path}.{field}")
   let declarations := fields.map fun (field, schema, type) =>
     s!"{docComment "  " (str? schema "description")}  {identifier field} : Option {parenthesized type.type} := none\n"
   let renders := fields.map fun (field, _, type) =>
@@ -88,10 +140,7 @@ partial def record (name : String) (shape : Shape) (schema : Json) (path : Strin
 where
   fieldType (owner field : String) (shape : Shape) (schema : Json) (path : String) : GenM FieldType := do
     let plain := field.map fun c => if c.isAlphanum then c else '-'
-    let closed := !(properties schema).isEmpty
-    let nested := !shape.opened && !(shape.fields.isEmpty && (known schema).isEmpty)
-      && (schema == .null || str? schema "type" == some "object" && (obj? schema "additionalProperties").isNone)
-    if closed || nested then
+    if isRecord shape schema then
       let name ← freshName (owner ++ pascal plain)
       record name shape schema path
       return { type := name }
@@ -99,12 +148,20 @@ where
 
 end Values
 
-def Codegen.valuesModule (moduleName : String) (package : Helm.Package) : Except String String := do
-  let shape ← Reader.shapeOf package
-  let schema := package.all.foldl (init := Json.null) fun schema (path, chart) =>
+structure ValuesModule where
+  source : String
+  definitions : List String
+
+def Codegen.valuesModule (moduleName : String) (package : Helm.Package) (schemas : Schemas) : Except String ValuesModule := do
+  let { shape, pages } ← Reader.readPackage package
+  let declared := package.all.foldl (init := Json.null) fun schema (path, chart) =>
     if chart.schema == .null then schema else Values.graft schema (Values.normalize chart.schema [] chart.schema) path
-  let ((), state) := (Values.record "Values" shape schema "").run { names := ["Values"] }
-  return s!"import Togepi\nopen Lean (Json ToJson toJson FromJson fromJson? JsonNumber)\nopen Togepi\n\nnamespace {moduleName}\n\n{"\n".intercalate state.declarations.toList}\nend {moduleName}\n"
+  let schema := Values.inferred schemas package pages shape declared
+  let ((), state) := (Values.record "Values" shape schema "").run { names := ["Values"], anywhere := true }
+  let definitions := (Schemas.definitionsUsed schema).eraseDups
+  return {
+    definitions
+    source := s!"import Togepi\n{if definitions.isEmpty then "" else "import Vendor.Schemas.Kubernetes\n"}open Lean (Json ToJson toJson FromJson fromJson? JsonNumber)\nopen Togepi\n\nnamespace {moduleName}\n\n{"\n".intercalate state.declarations.toList}\nend {moduleName}\n" }
 
 def unpacked (archive target : System.FilePath) : IO Bool := do
   if ← target.pathExists then return true

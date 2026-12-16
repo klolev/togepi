@@ -49,7 +49,11 @@ elab_rules (kind := keyMapLiteral) : term <= expectedType
       | `(keyMapEntry| $key:str := $value) => `(($key, $value))
       | `(keyMapEntry| ($key) := $value) => `(($key, $value))
       | _ => throwUnsupportedSyntax
-    let_expr KeyMap valueType := ← whnfR (← instantiateMVars expectedType)
+    let expected ← whnfR (← instantiateMVars expectedType)
+    let expected ← match_expr expected with
+      | Option inner => whnfR inner
+      | _ => pure expected
+    let_expr KeyMap valueType := expected
       | elabTerm (← `(KeyMap.ofList [$pairs,*])) expectedType
     elabTerm (← `(KeyMap.ofList (β := $(← exprToSyntax valueType)) [$pairs,*])) expectedType
 
