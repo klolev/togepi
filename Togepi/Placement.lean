@@ -176,7 +176,7 @@ def decide (schemas : Schemas) (default : Json) (evidence : List Evidence) : Opt
     | .placed schema => isKind schemas "object" schema
     | _ => false
   let placed := (evidence.filterMap fun
-    | .placed schema => some (if keyed && !(default matches .arr _) then mapOf schema else schema)
+    | .placed schema => some (unkeyed (if keyed && !(default matches .arr _) then mapOf schema else schema))
     | _ => none).eraseDups
   let fits := placed.filter fun schema =>
     if absent default || default == .bool false then !(isKind schemas "string" schema && (default matches .arr _ | .obj _))
@@ -184,7 +184,10 @@ def decide (schemas : Schemas) (default : Json) (evidence : List Evidence) : Opt
   let strict := fits.filter (!isIntOrString ·)
   match strict, fits with
   | [schema], _ | [], [schema] => some schema
-  | _ :: _ :: _, _ | [], _ :: _ :: _ => (scalarType default).map ofType
+  | _ :: _ :: _, _ | [], _ :: _ :: _ =>
+    match strict.partition fun schema => (Codegen.obj? schema "enum").isSome with
+    | ([choices], others) => if others.all (isKind schemas "string") then some choices else (scalarType default).map ofType
+    | _ => (scalarType default).map ofType
   | [], [] => match default with
     | .null => if evidence.contains .scalar && !evidence.contains .serialized then some (Json.mkObj [("x-togepi-type", .str "Scalar")]) else none
     | .str "" => if evidence.contains .scalar && !evidence.contains .serialized then some (ofType "string") else none
@@ -199,6 +202,9 @@ where
   mapOf (schema : Json) : Json :=
     if Codegen.str? schema "type" == some "array" && (Codegen.obj? schema "items").isSome
     then Json.mkObj [("type", .str "object"), ("additionalProperties", schema.getObjValD "items")] else schema
+  unkeyed : Json → Json
+    | .obj fields => .obj ((fields.erase "x-kubernetes-list-type").erase "x-kubernetes-list-map-keys")
+    | schema => schema
   isIntOrString (schema : Json) : Bool := Codegen.str? (schemas.resolved schema) "format" == some "int-or-string"
 
 end Togepi.Placement

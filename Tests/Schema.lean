@@ -52,4 +52,16 @@ def gear (spec : Json) : Json := json% {
 #guard problems (gear (json% { "size": $(Json.null) })) == some ["spec.size is missing"]
 #guard problems (json% { "apiVersion": "example.com/v2", "kind": "Gear", "metadata": { "name": "gear" } }) == none
 
+def limits (cpu : Json) : Json := container (json% { "resources": { "limits": { "cpu": $cpu } } })
+#guard ["100m", "1.5", "1e3", "128Mi", " 1"].all fun cpu => problems (limits (.str cpu)) == some []
+#guard problems (limits 2) == some []
+#guard ["", "lots", "1 Gi", "1GB", "1ki", "Mi", "1e1.5"].all fun cpu => problems (limits (.str cpu)) ==
+  some [s!"spec.template.spec.containers[0].resources.limits.cpu should be a quantity like 100m or 1Gi, not \"{cpu}\""]
+
+def tolerating (operator : String) : Json := deployment (json% { "template": { "spec": { "tolerations": [{ "operator": $operator }] } } })
+#guard problems (tolerating "Exists") == some []
+#guard problems (tolerating "") == some []
+#guard problems (tolerating "Exist") ==
+  some ["spec.template.spec.tolerations[0].operator should be one of \"Equal\", \"Exists\", \"Gt\", \"Lt\", not \"Exist\""]
+
 end Tests.Schema

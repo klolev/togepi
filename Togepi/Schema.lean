@@ -2,6 +2,7 @@ module
 
 public import Togepi.Core.Object
 public import Togepi.Codegen
+public import Togepi.Core.Quantity
 
 @[expose] public section
 
@@ -73,19 +74,20 @@ partial def mismatches (schemas : Schemas) (schema value : Json) (path : String 
     | _ => false
   if value == .null || generated then [] else
   match Codegen.str? schema "$ref" with
-  | some "#/definitions/io.k8s.apimachinery.pkg.api.resource.Quantity" => if value matches .str _ | .num _ then [] else wrong "a quantity"
+  | some "#/definitions/io.k8s.apimachinery.pkg.api.resource.Quantity" => quantity wrong
   | some reference => match schemas.definition? (reference.drop "#/definitions/".length).toString with
     | some schema => mismatches schemas schema value path
     | none => []
   | none =>
   if Codegen.bool? schema "x-kubernetes-int-or-string" || Codegen.str? schema "format" == some "int-or-string" then
+    if Codegen.isQuantity schema then quantity wrong else
     match value with
     | .str _ => []
     | .num number => if isInteger number then [] else wrong "an integer or a string"
     | _ => wrong "an integer or a string"
   else
   let allowed := match (schema.getObjValAs? (List Json) "enum").toOption with
-    | some values => if values.contains value then [] else wrong s!"one of {", ".intercalate (values.map (·.compress))}"
+    | some values => if values.contains value || value == .str "" then [] else wrong s!"one of {", ".intercalate (values.map (·.compress))}"
     | none => []
   match Codegen.str? schema "type", value with
   | some "string", .str _ | some "boolean", .bool _ | some "number", .num _ => allowed
@@ -112,6 +114,12 @@ partial def mismatches (schemas : Schemas) (schema value : Json) (path : String 
       | none, _ => if opened || embedded.contains name then [] else [s!"{inside name} isn't a known field"]
   | some "object", _ => wrong "an object"
   | _, _ => allowed
+
+where
+  quantity (wrong : String → List String) : List String := match value with
+    | .str text => Quantity.problems path text
+    | .num _ => []
+    | _ => wrong "a quantity"
 
 def check (schemas : Schemas) (object : Json) : Option (List String) := do
   let schema ← schemas.kinds.lookup (← Codegen.gvk object)

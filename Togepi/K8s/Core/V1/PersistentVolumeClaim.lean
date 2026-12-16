@@ -47,6 +47,8 @@ instance : Persistent PersistentVolumeClaim := ⟨true⟩
 instance : ExclusiveClaims PersistentVolumeClaim where
   exclusive := (·.exclusive)
 
+instance : Validations PersistentVolumeClaim := ⟨fun _ claim => Quantity.problems "spec.resources.requests.storage" claim.storage⟩
+
 instance : ToJson (PersistentVolumeClaim ns) := ⟨fun c => Json.mkObj [("spec", toJson c.toClaimSpec)]⟩
 
 def PersistentVolumeClaim.ids (ns : Namespace) (names : List String) : List ObjectId :=

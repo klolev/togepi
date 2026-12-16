@@ -4,6 +4,7 @@ public import Togepi.Core.Base64
 public import Togepi.Core.Check
 public import Togepi.Core.IntOrString
 public import Togepi.Core.Scalar
+public import Togepi.Core.Quantity
 public import Togepi.Core.Optional
 public import Togepi.Core.Variables
 public import Togepi.Core.KeyMap

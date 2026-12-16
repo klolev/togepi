@@ -84,7 +84,7 @@ def gear (ns : Namespace) : Object Generated.V1.Widget ns :=
   { metadata.name := "gear"
     body.spec := {
       size := .Small, type := "spur", labels := { "color" := "red", "team" := "home" }
-      address := some "fd00::1", timeout := some "1m" } }
+      address := some "fd00::1", timeout := some "1m", limits := { "cpu" := "500m", "parts" := 3 } } }
 
 def gears : Manifest := .of (namespaced "prod" gear)
 
@@ -99,7 +99,8 @@ def broken (ns : Namespace) : Object Generated.V1.Widget ns :=
       address := some "192.168.01.1"
       timeout := some "1m30s"
       parts := { "tooth" := { count := 0 }, "cog" := { count := 500 } }
-      matrix := [[1], []] } }
+      matrix := [[1], []]
+      limits := { "cpu" := "500m", "memory" := "1GB" } } }
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
@@ -116,6 +117,7 @@ Widget prod/broken: spec.labels: label keys must be qualified names
 Widget prod/broken: spec.labels: labels total at most 120 bytes
 Widget prod/broken: spec.labels: at most one team label
 Widget prod/broken: spec.labels: label values are at most 63 characters
+Widget prod/broken: spec.limits should be a quantity like 100m or 1Gi, not "1GB"
 Widget prod/broken: spec.matrix: matrix rows can't be empty
 Widget prod/broken: spec.parts.count: count must be positive
 Widget prod/broken: spec.parts: a part comes at most 100 times

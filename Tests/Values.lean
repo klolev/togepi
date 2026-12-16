@@ -92,7 +92,14 @@ def deployment (template : String) (values : Json := .null) : List (String × St
 #guard (typesOf "{{ range .Values.a }}\n---\n{{ if kindIs \"string\" . }}{{ tpl . $ }}{{ else }}{{ toYaml . }}{{ end }}\n{{ end }}" (json% { "a": [] })).toOption
   == some [("a", "List Json")]
 
+#guard deployment "      imagePullSecrets: {{ toYaml .Values.a | nindent 8 }}\n---\napiVersion: v1\nkind: ServiceAccount\nimagePullSecrets: {{ toYaml .Values.a | nindent 2 }}"
+  == [("a", "List LocalObjectReference")]
+#guard deployment "      containers:\n        - imagePullPolicy: {{ .Values.a }}\n          image: {{ .Values.b }}:{{ .Values.a }}" (json% { "a": "Always" })
+  == [("a", "A"), ("b", "Scalar")]
+#guard deployment "      containers:\n        - imagePullPolicy: {{ .Values.a }}" (json% { "a": "sometimes" }) == [("a", "String")]
+
 def typesSource : String := schemas.typesModule ["io.k8s.api.core.v1.Toleration"]
+#guard typesSource.contains "inductive TolerationOperator where\n  | Equal\n  | Exists"
 #guard (typesSource.splitOn "structure Toleration where").length == 2
 #guard ((schemas.ordered schemas.definitionNames ["io.k8s.api.core.v1.Container"]).getLast?.map (·.1)) == some "io.k8s.api.core.v1.Container"
 

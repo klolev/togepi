@@ -21,6 +21,8 @@ instance [Keys L] : Kind (StatefulSet L ports) := ⟨⟨"apps", "v1", "StatefulS
 instance [Keys L] : Readiness (StatefulSet L ports) := ⟨some .rollout⟩
 instance [Keys L] : Workload (StatefulSet L ports) ports := ⟨(·.podSelector)⟩
 instance [Keys L] : PodSecurityChecks (StatefulSet L ports) := ⟨fun w => w.spec.security.violations⟩
+instance [Keys L] : Validations (StatefulSet L ports) := ⟨fun _ w => w.volumeClaimTemplates.entries.flatMap fun (name, claim) =>
+  Quantity.problems s!"volume claim template {name}: storage" claim.storage⟩
 instance [Keys L] : ExclusiveClaims (StatefulSet L ports) where
   exclusiveClaims := fun {ns} s => PersistentVolumeClaim.ids ns s.spec.exclusiveClaims
 

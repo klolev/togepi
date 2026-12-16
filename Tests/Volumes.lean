@@ -178,4 +178,14 @@ example : Manifest := { bundle := namespaces ++ ⟨[data "prod", single "prod", 
 
 example : Manifest := { bundle := namespaces ++ ⟨[shared "prod", many "prod" 2, many "prod" 2 "more"]⟩ }
 
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: invalid bundle:
+PersistentVolumeClaim prod/data: spec.resources.requests.storage should be a quantity like 100m or 1Gi, not "10GB"
+-/
+#guard_msgs in
+example : Manifest := .of (namespaced "prod" fun ns => ado
+  ({ metadata.name := "data", body.storage := "10GB" } : Object PersistentVolumeClaim ns))
+
 end Tests.Volumes

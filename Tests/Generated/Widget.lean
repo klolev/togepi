@@ -46,6 +46,7 @@ structure WidgetSpec where
   choice : Option Json := none
   enabled : Option Bool := none
   labels : KeyMap String := {}
+  limits : KeyMap IntOrString := {}
   matrix : List (List Int) := []
   parts : KeyMap WidgetSpecParts := {}
   port : Option IntOrString := none
@@ -58,10 +59,10 @@ structure WidgetSpec where
   type : Option String := none
 
 instance : ToJson WidgetSpec where
-  toJson value := compactObject [("address", toJson value.address), ("choice", toJson value.choice), ("enabled", toJson value.enabled), ("labels", value.labels.toJsonWith toJson), ("matrix", toJson value.matrix), ("parts", value.parts.toNamedList "name"), ("port", toJson value.port), ("ratio", toJson value.ratio), ("replicas", toJson value.replicas), ("settings", toJson value.settings), ("size", toJson value.size), ("timeout", toJson value.timeout), ("type", toJson value.type)]
+  toJson value := compactObject [("address", toJson value.address), ("choice", toJson value.choice), ("enabled", toJson value.enabled), ("labels", value.labels.toJsonWith toJson), ("limits", value.limits.toJsonWith toJson), ("matrix", toJson value.matrix), ("parts", value.parts.toNamedList "name"), ("port", toJson value.port), ("ratio", toJson value.ratio), ("replicas", toJson value.replicas), ("settings", toJson value.settings), ("size", toJson value.size), ("timeout", toJson value.timeout), ("type", toJson value.type)]
 
 instance : FromJson WidgetSpec where
-  fromJson? json := return { address := ← Decode.optional json "address", choice := ← Decode.optional json "choice", enabled := ← Decode.optional json "enabled", labels := ← Decode.withDefault json "labels" {}, matrix := ← Decode.withDefault json "matrix" [], parts := ← Decode.named "name" json "parts", port := ← Decode.optional json "port", ratio := ← Decode.optional json "ratio", replicas := ← Decode.optional json "replicas", settings := ← Decode.optional json "settings", size := ← Decode.required json "size", timeout := ← Decode.optional json "timeout", type := ← Decode.optional json "type" }
+  fromJson? json := return { address := ← Decode.optional json "address", choice := ← Decode.optional json "choice", enabled := ← Decode.optional json "enabled", labels := ← Decode.withDefault json "labels" {}, limits := ← Decode.withDefault json "limits" {}, matrix := ← Decode.withDefault json "matrix" [], parts := ← Decode.named "name" json "parts", port := ← Decode.optional json "port", ratio := ← Decode.optional json "ratio", replicas := ← Decode.optional json "replicas", settings := ← Decode.optional json "settings", size := ← Decode.required json "size", timeout := ← Decode.optional json "timeout", type := ← Decode.optional json "type" }
 
 def WidgetSpec.violations (value : WidgetSpec) : List String :=
   (Cel.check (Cel.map2 (· == ·) ((some value).map fun parent => parent.replicas.isSome) ((some value).map fun parent => parent.enabled.isSome)) "spec: replicas and enabled must be set together") ++
@@ -75,6 +76,7 @@ def WidgetSpec.violations (value : WidgetSpec) : List String :=
     (Cel.check (Cel.map2 (fun first second => decide (first <= second)) (((some value.labels).bind fun collection => collection.keys.mapM fun element1 => (Cel.map2 (· + ·) ((some element1).map Cel.utf8Size) (((Cel.map2 (fun values key => values.entries.lookup key) (some value.labels) (some element1)).bind id).map Cel.utf8Size))).map List.sum) (some (120 : Int))) "spec.labels: labels total at most 120 bytes") ++
     (Cel.check (Cel.map2 (fun first second => decide (first <= second)) (((some value.labels).bind fun collection => Cel.filter collection.keys fun element1 => (Cel.map2 Cel.startsWith (some element1) (some "team"))).map fun value => (value.length : Int)) (some (1 : Int))) "spec.labels: at most one team label") ++
     (value.labels.entries.flatMap fun (_, element) => (Cel.check (Cel.map2 (fun first second => decide (first <= second)) ((some element).map fun value => (value.length : Int)) (some (63 : Int))) "spec.labels: label values are at most 63 characters")) ++
+    (value.limits.entries.flatMap fun (_, element) => (element.quantityProblems "spec.limits")) ++
     (value.matrix.flatMap fun element => (Cel.check (Cel.map2 (fun first second => decide (first > second)) ((some element).map fun value => (value.length : Int)) (some (0 : Int))) "spec.matrix: matrix rows can't be empty")) ++
     (value.parts.entries.flatMap fun (_, element) => WidgetSpecParts.violations element) ++
     (if value.timeout.isSome then (Cel.check (Cel.map2 (fun first second => decide (first <= second)) ((value.timeout.bind Cel.parseDuration).map (·.tdiv 1000000000)) (some (60 : Int))) "spec.timeout: timeout is at most a minute") else [])

@@ -93,6 +93,9 @@ def keyedField (schema : Json) (nested : Bool) : Option String :=
       && (((properties items).lookup key).bind (str? · "type")) == some "string" then some key else none
   | _ => none
 
+def isQuantity (schema : Json) : Bool :=
+  bool? schema "x-kubernetes-int-or-string" && ((str? schema "pattern").getD "").startsWith "^(\\+|-)?(([0-9]+(\\.[0-9]*)?)|"
+
 def emptyByDefault (schema : Json) : Bool :=
   !bool? schema "x-kubernetes-int-or-string" && (str? schema "type" == some "array" ||
     (str? schema "type" == some "object" && (properties schema).isEmpty && obj? schema "additionalProperties" matches some (.obj _)))
@@ -454,7 +457,9 @@ def enumType (name : String) (schema : Json) (values : List String) (path : Stri
 mutual
 
 partial def fieldType (owner : String) (field : String) (schema : Json) (path : String) (nested := false) : GenM FieldType := do
-  if bool? schema "x-kubernetes-int-or-string" then return { type := "IntOrString" }
+  if bool? schema "x-kubernetes-int-or-string" then
+    let checked := isQuantity schema && !(← get).history
+    return { type := "IntOrString", violations := if checked then some (s!"({·}.quantityProblems {literal path})") else none }
   if let some type := str? schema "x-togepi-type" then return { type }
   match str? schema "type" with
   | some "string" =>
