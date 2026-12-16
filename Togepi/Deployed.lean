@@ -270,10 +270,10 @@ def Repository.checkout (repository : Repository) (worktree : System.FilePath) (
 
 def generateVendor (project : System.FilePath) (commit : String) : IO Unit := do
   let lock := project / "togepi.lock"
-  let marker := project / ".lake" / "togepi" / "generated.lock"
+  let marker := project / ".lake" / "togepi" / "generated.commit"
   let locked ← if ← lock.pathExists then IO.FS.readFile lock else pure ""
   let generated ← if ← marker.pathExists then IO.FS.readFile marker else pure ""
-  if locked == generated && (← (project / "Vendor.lean").pathExists) then return
+  if generated == commit && (← (project / "Vendor.lean").pathExists) then return
   if locked.isEmpty then
     if ← (project / "Vendor").pathExists then IO.FS.removeDirAll (project / "Vendor")
     IO.FS.writeFile (project / "Vendor.lean") ""
@@ -290,7 +290,7 @@ def generateVendor (project : System.FilePath) (commit : String) : IO Unit := do
     unless output.exitCode == 0 do
       throw <| .userError s!"can't generate Vendor/ at {commit.take 12}: {output.stderr.trimAsciiEnd}"
   IO.FS.createDirAll (project / ".lake" / "togepi")
-  IO.FS.writeFile marker locked
+  IO.FS.writeFile marker commit
 
 def exportedAt (repository : Repository) (commit owner : String) : IO Json := do
   let root ← cacheRoot
