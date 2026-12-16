@@ -72,18 +72,54 @@ structure Rendered where
   chart : Bool
   lookup : Option (String × String × Json)
 
+partial def randomFields (first second : Json) (path : String := "") : List String :=
+  if first == second then [] else
+  let inside (name : String) := if path.isEmpty then name else s!"{path}.{name}"
+  match first, second with
+  | .obj left, .obj right => left.toList.flatMap fun (key, value) => randomFields value ((right.get? key).getD .null) (inside key)
+  | .arr left, .arr right =>
+    if left.size != right.size then [path] else
+    (left.toList.zip right.toList).zipIdx.flatMap fun ((value, other), index) => randomFields value other (inside (toString index))
+  | _, _ => [path]
+
+partial def masked (first second : Json) : Json :=
+  if first == second then first else
+  match first, second with
+  | .obj left, .obj right => Json.mkObj (left.toList.map fun (key, value) => (key, masked value ((right.get? key).getD .null)))
+  | .arr left, .arr right =>
+    if left.size != right.size then .str generatedValue else .arr (left.zipWith masked right)
+  | .str left, .str right =>
+    let (left, right) := (left.splitOn "\n", right.splitOn "\n")
+    if left.length != right.length then .str generatedValue else
+    .str ("\n".intercalate (List.zipWith (fun line other => if line == other then line else generatedValue) left right))
+  | _, _ => .str generatedValue
+
+def identity (object : Json) : Option GVK × Option String × Option String :=
+  let metadata := object.getObjValD "metadata"
+  (Codegen.gvk object, Codegen.str? metadata "name", Codegen.str? metadata "namespace")
+
+def maskRandom (name : String) (lookup : Bool) (objects again : List Json) : Except String (List Json) :=
+  objects.mapM fun object => do
+    let some other := again.find? (identity · == identity object) | return object
+    if object == other then return object
+    if lookup then return masked object other
+    throw s!"{name}: {kindOf object} {(identity object).2.1.getD ""} gets new random values on every render ({", ".intercalate (randomFields object other)}), so every togepi generate would replace them on the cluster; if the chart uses Helm's lookup to reuse them, set lookup := true on its release"
+
 def render (cache : System.FilePath) (name : String) (d : Dependency) (locked : LockEntry) : IO Rendered := do
   let paths ← locked.artifacts.mapM (cachedArtifact cache)
-  let lookup := match d.source, paths with
-    | .helm _ _ release, [path] => if release.lookup then some (path.toString, release.name.getD name, release.values) else none
-    | _, _ => none
-  let (texts, chart) ← match d.source with
-    | .helm _ _ release => do
-      pure (← paths.mapM (renderChart (release.name.getD name) release.values · (cache / "values.json")), true)
-    | _ => do pure (← paths.mapM IO.FS.readFile, false)
-  let text := "\n---\n".intercalate texts
-  let objects ← IO.ofExcept (Yaml.parse text)
-  return ⟨text, if chart then placeInRelease objects else objects, chart, lookup⟩
+  let .helm _ _ release := d.source | do
+    let text := "\n---\n".intercalate (← paths.mapM IO.FS.readFile)
+    return ⟨text, ← IO.ofExcept (Yaml.parse text), false, none⟩
+  let once := do
+    let texts ← paths.mapM (renderChart (release.name.getD name) release.values · (cache / "values.json"))
+    let text := "\n---\n".intercalate texts
+    return (text, placeInRelease (← IO.ofExcept (Yaml.parse text)))
+  let (text, objects) ← once
+  let objects ← IO.ofExcept ((maskRandom name release.lookup objects (← once).2).mapError IO.userError)
+  let lookup := match paths with
+    | [path] => if release.lookup then some (path.toString, release.name.getD name, release.values) else none
+    | _ => none
+  return ⟨text, objects, true, lookup⟩
 
 def definitionsOf (objects : List Json) : History.Definitions :=
   (objects.filter isCrd).filterMap fun crd => do

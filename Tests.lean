@@ -15,6 +15,7 @@ import Tests.Semver
 import Tests.Resolve
 import Tests.Codegen
 import Tests.Values
+import Tests.Random
 import Tests.Optional
 import Tests.Cluster
 import Tests.Admission

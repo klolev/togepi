@@ -17,6 +17,8 @@ def compactObject (fields : List (String × Json)) : Json :=
 @[noinline] def optionalField [ToJson α] (name : String) (value : Option α) : Option (String × Json) :=
   value.map (name, toJson ·)
 
+def generatedValue : String := "<generated-on-apply>"
+
 structure Metadata (l a : Type) where
   name : String
   labels : l := by exact {}

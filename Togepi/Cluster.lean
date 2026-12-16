@@ -293,21 +293,6 @@ def renderedAs (o : AnyObject) (document : Json) : Bool :=
   ObjectId.ofJson? document |>.any fun id =>
     id.gvk == o.id.gvk && id.name == o.id.name && (ns.isNone || ns == o.id.ns)
 
-def Kubeconfig.lookup (cluster : Kubeconfig) (objects : List AnyObject) : IO (List AnyObject) := do
-  let charts := (objects.filterMap (·.chart)).foldl (fun seen chart => if seen.contains chart then seen else seen ++ [chart]) []
-  let mut rendered : List (Chart × List Json) := []
-  for chart in charts do
-    rendered := rendered ++ [(chart, ← cluster.render chart)]
-  return objects.map fun o => match o.chart.bind fun chart => (rendered.find? (·.1 == chart)).map (·.2) with
-    | none => o
-    | some documents => match documents.find? (renderedAs o) with
-      | none => o
-      | some document =>
-        let document := match o.id.ns, document.getObjVal? "metadata" with
-          | some ns, .ok metadata => document.setObjVal! "metadata" (metadata.setObjVal! "namespace" ns)
-          | _, _ => document
-        { o with json := document }
-
 def Kubeconfig.fetch (cluster : Kubeconfig) (id : ObjectId) : IO (Option Json) := do
   let output ← (← cluster.materialize).kubectl #["get", "-f", "-", "--output", "json"] (Json.toYamlDocuments [id.stub])
   if output.exitCode != 0 then return none
@@ -315,6 +300,35 @@ def Kubeconfig.fetch (cluster : Kubeconfig) (id : ObjectId) : IO (Option Json) :
   match object.getObjValAs? (List Json) "items" with
   | .ok items => return items.head?
   | .error _ => return some object
+
+partial def restored (live json : Json) : Option Json :=
+  match json with
+  | .obj fields => do
+    return Json.mkObj (← fields.toList.mapM fun (key, value) => return (key, ← restored (live.getObjValD key) value))
+  | .arr items => do
+    return .arr (← items.mapIdxM fun index value => restored ((live.getArrVal? index).toOption.getD .null) value)
+  | .str text => if !text.contains generatedValue then some json else if live == .null then none else some live
+  | json => some json
+
+def Kubeconfig.lookup (cluster : Kubeconfig) (objects : List AnyObject) : IO (List AnyObject) := do
+  let charts := (objects.filterMap (·.chart)).foldl (fun seen chart => if seen.contains chart then seen else seen ++ [chart]) []
+  let mut rendered : List (Chart × List Json) := []
+  for chart in charts do
+    rendered := rendered ++ [(chart, ← cluster.render chart)]
+  let charts := rendered
+  objects.mapM fun o => do
+    let some (_, documents) := o.chart.bind fun chart => charts.find? (·.1 == chart) | return o
+    match documents.find? (renderedAs o) with
+    | some document =>
+      let document := match o.id.ns, document.getObjVal? "metadata" with
+        | some ns, .ok metadata => document.setObjVal! "metadata" (metadata.setObjVal! "namespace" ns)
+        | _, _ => document
+      return { o with json := document }
+    | none =>
+      unless o.json.compress.contains generatedValue do return o
+      let some json := restored ((← cluster.fetch o.id).getD .null) o.json
+        | throw <| .userError s!"{o.id} has values its chart generates, but neither the chart's live render nor the cluster has them"
+      return { o with json }
 
 def connectionsFile : System.FilePath := "togepi.clusters.yaml"
 
