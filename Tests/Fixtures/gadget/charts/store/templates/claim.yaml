@@ -1,0 +1,1 @@
+{{ .Values.global.region }} {{ .Values.path }} {{ .Values.size }}

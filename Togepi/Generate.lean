@@ -1,7 +1,7 @@
 module
 
 public import Togepi.Resolve
-public import Togepi.Codegen
+public import Togepi.Values
 public import Togepi.History
 
 @[expose] public section
@@ -120,10 +120,18 @@ def pruneHistory (dependencies : Dependencies) (lock : List (String × LockEntry
       (IO.userError s!"{name}: can't rebuild its history: {·}")))]
   return (kept, removed)
 
+def generateValues (lock : List (String × LockEntry)) (cache output : System.FilePath) : IO Unit := do
+  for (name, locked) in lock do
+    let [artifact] := locked.artifacts | continue
+    let some source ← valuesSource s!"Vendor.{Codegen.pascal name}" (← cachedArtifact cache artifact) cache | continue
+    IO.FS.createDirAll (output / Codegen.pascal name)
+    IO.FS.writeFile (output / Codegen.pascal name / "Values.lean") source
+
 def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (cache output : System.FilePath)
     (history : List (String × List History.Entry) := []) : IO (List String) := do
   if ← output.pathExists then IO.FS.removeDirAll output
   IO.FS.createDirAll output
+  generateValues lock cache output
   let mut modules := #[]
   for (name, d) in dependencies.entries.entries do
     let some locked := lock.lookup name | throw <| .userError s!"{name} is not in togepi.lock; run togepi update"
@@ -169,7 +177,7 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
     if chart then
       let source ← IO.ofExcept ((Codegen.releaseModule moduleName objects lookup locked.version).mapError (s!"{name}: {·}"))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
-      modules := modules.push moduleName
+      modules := modules.push moduleName |>.push s!"{moduleName}.Values"
     else
       let source ← IO.ofExcept ((Codegen.bundleModule moduleName text objects d.substituteVars locked.version).mapError (s!"{name}: {·}"))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source

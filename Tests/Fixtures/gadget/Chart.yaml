@@ -1,0 +1,8 @@
+apiVersion: v2
+name: gadget
+version: 1.0.0
+dependencies:
+  - name: store
+    alias: cache
+    version: 1.0.0
+    condition: cache.enabled

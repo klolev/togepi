@@ -14,6 +14,9 @@ def compactObject (fields : List (String × Json)) : Json :=
     | (_, .null) | (_, .arr #[]) => false
     | _ => true
 
+@[noinline] def optionalField [ToJson α] (name : String) (value : Option α) : Option (String × Json) :=
+  value.map (name, toJson ·)
+
 structure Metadata (l a : Type) where
   name : String
   labels : l := by exact {}

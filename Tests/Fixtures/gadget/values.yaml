@@ -1,0 +1,9 @@
+image:
+  repository: gadget
+resources:
+  requests:
+    cpu: 100m
+probes:
+  liveness: {}
+config: |
+  level: {{ .Values.logging.level }}

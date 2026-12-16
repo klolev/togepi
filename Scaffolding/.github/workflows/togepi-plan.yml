@@ -34,7 +34,6 @@ jobs:
 
       - name: Build
         run: |
-          lake build Scaffold.Dependencies
           lake exe togepi generate Scaffold.dependencies
           lake build
 

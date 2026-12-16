@@ -20,8 +20,9 @@ def generated : IO (List (System.FilePath × String)) := do
     (imports := ["Tests.Generated.Widget"]))
   let text ← IO.FS.readFile "Tests/Fixtures/bundle.yaml"
   let bundle ← IO.ofExcept (Codegen.bundleModule "Tests.Generated.Widgets" text (← IO.ofExcept (Yaml.parse text)) true)
+  let gadget ← IO.ofExcept (Codegen.valuesModule "Tests.Generated.Gadget" (← readChart "Tests/Fixtures/gadget" []))
   return [("Tests/Generated/Widget.lean", widget.source), ("Tests/Generated/WidgetHistory.lean", history.source),
-    ("Tests/Generated/Widgets.lean", bundle)]
+    ("Tests/Generated/Widgets.lean", bundle), ("Tests/Generated/Gadget.lean", gadget)]
 
 def main : IO Unit := do
   for (path, source) in ← generated do IO.FS.writeFile path source

@@ -1,0 +1,22 @@
+{{- /* {{ .Values.commented }} */ -}}
+{{- $root := . }}
+{{- $fallback := dict }}
+{{- if .Values.metrics.enabled }}
+{{- $fallback = .Values.metrics }}
+{{- else if and (hasKey .Values "legacy") (not .Values.image.digest) }}
+{{- end }}
+image: {{ include "gadget.image" (dict "image" .Values.image "root" $root) }}
+port: {{ $fallback.port }}
+{{- with .Values.probes }}
+liveness: {{ toYaml .liveness | nindent 2 }}
+period: {{ (index . "readiness").period }}
+{{- end }}
+resources: {{- toYaml .Values.resources | nindent 2 }}
+{{- range $name, $side := dict "left" .Values.left "right" .Values.right }}
+{{ $name }}: {{ $side.size | quote }}
+{{- end }}
+{{- range .Values.extra.hosts }}
+- {{ .name }}
+{{- end }}
+script: {{ tpl (.Files.Get "files/start.sh") . }}
+config: {{ tpl .Values.config . }}

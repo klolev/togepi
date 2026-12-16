@@ -1,0 +1,8 @@
+{"$ref": "#/$defs/root", "$defs": {
+  "root": {"type": "object", "properties": {
+    "replicas": {"type": ["integer", "null"], "description": "How many gadgets run"},
+    "port": {"type": ["string", "integer"]},
+    "mode": {"enum": ["fast", "safe"]},
+    "arguments": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "string"}]}},
+    "service": {"$ref": "#/$defs/service"}}},
+  "service": {"type": "object", "additionalProperties": false, "properties": {"type": {"type": "string"}}}}}

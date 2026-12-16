@@ -123,14 +123,33 @@ def cache : System.FilePath := ".lake" / "togepi" / "artifacts"
 
 def historyFile : System.FilePath := "togepi.history.json"
 
+def currentLock : IO (List (String × LockEntry)) := do
+  if ← System.FilePath.pathExists "togepi.lock" then readLock "togepi.lock" else return []
+
+def buildModule (module : Name) (failure : String) : IO Unit := do
+  let build ← IO.Process.output { cmd := "lake", args := #["build", toString module] }
+  let lines := (build.stdout ++ build.stderr).splitOn "\n" |>.filter fun line => !line.startsWith "trace: "
+  unless build.exitCode == 0 do throw <| .userError s!"{failure}\n{"\n".intercalate lines}"
+
+unsafe def loadDependencies (name : String) : IO (Name × Dependencies) := do
+  generateValues (← currentLock) cache "Vendor"
+  let module ← match ← definingModule name.toName (← projectModules) with
+    | some module => pure module
+    | none => do
+      discard <| IO.Process.output { cmd := "lake", args := #["build"] }
+      let some module ← definingModule name.toName (← projectModules)
+        | throw <| .userError s!"{name} not found in this project's built modules; see what lake build says"
+      pure module
+  buildModule module s!"{module} doesn't build:"
+  return (module, ← load Dependencies ``Dependencies name.toName)
+
 def generateVendor (dependencies : Dependencies) : IO Unit := do
-  let lock ← if ← System.FilePath.pathExists "togepi.lock" then readLock "togepi.lock" else pure []
-  let modules ← generate dependencies lock cache "Vendor" (← History.read historyFile)
+  let modules ← generate dependencies (← currentLock) cache "Vendor" (← History.read historyFile)
   IO.println s!"generated {modules.length} modules in Vendor/"
 
 unsafe def update (name : String) : IO UInt32 := reporting do
-  let dependencies ← load Dependencies ``Dependencies name.toName
-  let previous ← if ← System.FilePath.pathExists "togepi.lock" then readLock "togepi.lock" else pure []
+  let (module, dependencies) ← loadDependencies name
+  let previous ← currentLock
   let locked ← resolveAll dependencies cache
   IO.FS.writeFile "togepi.lock" (lockfileYaml locked name)
   for (name, l) in locked do
@@ -138,9 +157,10 @@ unsafe def update (name : String) : IO UInt32 := reporting do
   History.write historyFile
     (← advanceHistory dependencies previous (← readLock "togepi.lock") (← History.read historyFile) cache)
   generateVendor dependencies
+  buildModule module s!"{module} no longer fits its charts' values: fix it, then run togepi generate {name}"
 
 unsafe def prune (name : String) (manifests : List String) : IO UInt32 := reporting do
-  let dependencies ← load Dependencies ``Dependencies name.toName
+  let (_, dependencies) ← loadDependencies name
   let some repository ← Repository.current
     | throw <| .userError "this project isn't committed to git, so togepi can't tell which versions are deployed"
   if manifests.isEmpty then
@@ -173,7 +193,7 @@ unsafe def prune (name : String) (manifests : List String) : IO UInt32 := report
   generateVendor dependencies
 
 unsafe def regenerate (name : String) : IO UInt32 := reporting do
-  generateVendor (← load Dependencies ``Dependencies name.toName)
+  generateVendor (← loadDependencies name).2
 
 unsafe def reconcile (action : Manifest → String → Connections → IO String) (name : String)
     (context : Option String := none) : IO UInt32 := reporting do
