@@ -44,6 +44,8 @@ structure PersistentVolumeClaim (ns : Namespace) extends ClaimSpec
 instance : Kind PersistentVolumeClaim := ⟨⟨"", "v1", "PersistentVolumeClaim"⟩⟩
 
 instance : Persistent PersistentVolumeClaim := ⟨true⟩
+instance : ExclusiveClaims PersistentVolumeClaim where
+  exclusive := (·.exclusive)
 
 instance : ToJson (PersistentVolumeClaim ns) := ⟨fun c => Json.mkObj [("spec", toJson c.toClaimSpec)]⟩
 

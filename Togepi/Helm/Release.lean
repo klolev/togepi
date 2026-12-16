@@ -2,6 +2,7 @@ module
 
 public import Togepi.Helm.Package
 public import Togepi.Schema
+public import Togepi.Rendered
 public import Togepi.Cluster
 public import Togepi.Builder
 
@@ -46,8 +47,10 @@ def Packaged.objects (chart : Packaged) (values : Json) (name : String) (capabil
     render (← chart.package) values name ns capabilities answers
   match rendered none with
   | .error stop => [refused name (toString stop)]
-  | .ok objects => objects.map fun object =>
-    let json := placed chart.schemas ns object
+  | .ok objects =>
+  let objects := objects.map (placed chart.schemas ns)
+  let identified := objects.filterMap fun json => (ObjectId.ofJson? json).map (·, json)
+  objects.map fun json =>
     match ObjectId.ofJson? json with
     | none => refused name s!"{name} renders an object without a name: {(json.compress.take 100)}"
     | some id =>
@@ -55,7 +58,10 @@ def Packaged.objects (chart : Packaged) (values : Json) (name : String) (capabil
         chart := if !generated json then none else some
           { name := (chart.package.map (·.name)).toOption.getD "", release := name, values, releaseNamespace := ns, lookup := chart.lookup
             render := rendered ∘ some }
-        problems := if id.isCustomResourceDefinition then [] else ((chart.schemas.check json).getD []).map (s!"{id}: {·}") }
+        podSecurity := ((Rendered.pod? json).map (·.security.violations)).getD [], enforces := Rendered.namespaceLevel? json
+        exclusive := Rendered.exclusiveClaim json, mounts := Rendered.mountedClaims (id.ns.getD ns) json
+        problems := if id.isCustomResourceDefinition then [] else
+          (((chart.schemas.check json).getD []) ++ Rendered.problems json ++ Rendered.unexposedPorts identified (id, json)).map (s!"{id}: {·}") }
 
 partial def overlaid (values raw : Json) : Json :=
   match values, raw with

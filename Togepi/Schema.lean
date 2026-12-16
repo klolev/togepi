@@ -52,6 +52,19 @@ def definition? (schemas : Schemas) (name : String) : Option Json := Codegen.obj
 
 def isInteger (number : JsonNumber) : Bool := number.mantissa % (10 ^ number.exponent : Nat) == 0
 
+def repeats (schema : Json) (items : List Json) (path : String) : List String :=
+  let key (item : Json) : List (String × Json) := ((schema.getObjValAs? (List String) "x-kubernetes-list-map-keys").toOption.getD []).map fun name =>
+    let default := (Codegen.obj? ((Codegen.properties (schema.getObjValD "items")).lookup name |>.getD .null) "default").getD
+      (if name == "protocol" then "TCP" else .null)
+    (name, match item.getObjValD name with | .null => default | value => value)
+  let twice {Entry : Type} [BEq Entry] (values : List Entry) := (values.filter fun value => values.count value > 1).eraseDups
+  let shown (value : Json) := value.getStr?.toOption.getD value.compress
+  match Codegen.str? schema "x-kubernetes-list-type" with
+  | some "map" => (twice (items.map key)).map fun fields =>
+      s!"{path} has more than one entry with {" and ".intercalate (fields.map fun (name, value) => s!"{name} {shown value}")}"
+  | some "set" => (twice items).map fun value => s!"{path} has {shown value} more than once"
+  | _ => []
+
 partial def mismatches (schemas : Schemas) (schema value : Json) (path : String := "") : List String :=
   let inside (name : String) := if path.isEmpty then name else s!"{path}.{name}"
   let wrong (expected : String) := [s!"{path} should be {expected}, not {(value.compress.take 60).toString}"]
@@ -81,7 +94,7 @@ partial def mismatches (schemas : Schemas) (schema value : Json) (path : String 
   | some "number", _ => wrong "a number"
   | some "integer", .num number => if isInteger number then allowed else wrong "an integer"
   | some "integer", _ => wrong "an integer"
-  | some "array", .arr items => items.toList.zipIdx.flatMap fun (item, index) =>
+  | some "array", .arr items => repeats schema items.toList path ++ items.toList.zipIdx.flatMap fun (item, index) =>
       mismatches schemas (schema.getObjValD "items") item s!"{path}[{index}]"
   | some "array", _ => wrong "a list"
   | some "object", .obj fields =>

@@ -14,9 +14,10 @@ open Lean (Json ToJson toJson)
 namespace Togepi
 
 class ExclusiveClaims {N : Type} (α : N → Type) where
-  exclusiveClaims {ns : N} : α ns → List ObjectId
+  exclusiveClaims {ns : N} : α ns → List ObjectId := fun _ => []
+  exclusive {ns : N} : α ns → Bool := fun _ => false
 
-instance (priority := low) {α : N → Type} : ExclusiveClaims α := ⟨fun _ => []⟩
+instance (priority := low) {α : N → Type} : ExclusiveClaims α := {}
 
 inductive ReadyCheck
   | condition (name : String)
@@ -131,6 +132,8 @@ structure AnyObject where
   id : ObjectId
   json : Json
   exclusiveClaims : List ObjectId := []
+  exclusive : Bool := false
+  mounts : List ObjectId := []
   declaredIn : Option Namespace := none
   recreateOnChange : Bool := false
   cluster : Option Cluster := none
@@ -153,7 +156,7 @@ def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|>
 instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α]
     [Validations α] [Transitions α] [Origin α] [Persistent α] : CoeOut (Object (N := N) α ns l a) AnyObject :=
   ⟨fun o =>
-    { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body
+    { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body, exclusive := ExclusiveClaims.exclusive o.body
       recreateOnChange := o.metadata.recreateOnChange, readiness := Readiness.readiness α
       persistent := Persistent.persistent α, transitions := (Transitions.violations o.metadata.name · o.body)
       prune := Transitions.prune α, origin := Origin.version α
@@ -161,7 +164,11 @@ instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims
 
 def AnyObject.key (o : AnyObject) : Option String × ObjectId := (o.cluster.map (·.name), o.id)
 
-def AnyObject.claimKeys (o : AnyObject) : List (Option String × ObjectId) := o.exclusiveClaims.map (o.cluster.map (·.name), ·)
+def AnyObject.claims (o : AnyObject) (objects : List AnyObject) : List ObjectId :=
+  o.exclusiveClaims ++ o.mounts.filter fun id => objects.any fun claim => claim.exclusive && claim.id == id && claim.cluster == o.cluster
+
+def AnyObject.claimKeys (objects : List AnyObject) (o : AnyObject) : List (Option String × ObjectId) :=
+  (o.claims objects).map (o.cluster.map (·.name), ·)
 
 def AnyObject.misplaced (o : AnyObject) : Bool := o.declaredIn.isSome && o.declaredIn != o.id.ns
 
@@ -189,7 +196,7 @@ def Bundle.clusterProblems (clusters : List ClusterNode) (objects : List AnyObje
     (s!"cluster {·.name} reads its kubeconfig from a Secret, so it has to be nested in the cluster holding that Secret")
 
 def AnyObject.shape (o : AnyObject) : AnyObject :=
-  { id := o.id, json := .null, exclusiveClaims := o.exclusiveClaims, declaredIn := o.declaredIn
+  { id := o.id, json := .null, exclusiveClaims := o.exclusiveClaims, exclusive := o.exclusive, mounts := o.mounts, declaredIn := o.declaredIn
     cluster := o.cluster, podSecurity := o.podSecurity, enforces := o.enforces, problems := o.problems }
 
 deriving instance Lean.ToExpr for GVK
@@ -200,6 +207,8 @@ deriving instance Lean.ToExpr for PodSecurity.Level
 structure Outline where
   id : ObjectId
   exclusiveClaims : List ObjectId
+  exclusive : Bool
+  mounts : List ObjectId
   declaredIn : Option Namespace
   cluster : Option Cluster
   podSecurity : List (PodSecurity.Level × String)
@@ -208,10 +217,10 @@ structure Outline where
   deriving DecidableEq, Lean.ToExpr
 
 def AnyObject.outline (o : AnyObject) : Outline :=
-  ⟨o.id, o.exclusiveClaims, o.declaredIn, o.cluster, o.podSecurity, o.enforces, o.problems⟩
+  ⟨o.id, o.exclusiveClaims, o.exclusive, o.mounts, o.declaredIn, o.cluster, o.podSecurity, o.enforces, o.problems⟩
 
 def Outline.object (outline : Outline) : AnyObject :=
-  { id := outline.id, json := .null, exclusiveClaims := outline.exclusiveClaims, declaredIn := outline.declaredIn
+  { id := outline.id, json := .null, exclusiveClaims := outline.exclusiveClaims, exclusive := outline.exclusive, mounts := outline.mounts, declaredIn := outline.declaredIn
     cluster := outline.cluster, podSecurity := outline.podSecurity, enforces := outline.enforces, problems := outline.problems }
 
 def Bundle.podSecurityViolations (objects : List AnyObject) : List String :=
@@ -224,7 +233,7 @@ def Bundle.podSecurityViolations (objects : List AnyObject) : List String :=
         if required.rank ≤ level.rank then some s!"{o.id}: {message} (namespace {ns} enforces {level.name})" else none
 
 def Bundle.Consistent (clusters : List ClusterNode) (objects : List AnyObject) : Prop :=
-  (objects.map (·.key)).Nodup ∧ (objects.flatMap (·.claimKeys)).Nodup
+  (objects.map (·.key)).Nodup ∧ (objects.flatMap (·.claimKeys objects)).Nodup
     ∧ Bundle.undeclaredNamespaces objects = []
     ∧ (Bundle.declaredNamespaces objects).filter Namespace.builtin.contains = []
     ∧ objects.any (·.misplaced) = false
@@ -244,14 +253,15 @@ def clusterSuffix : Option String → String
 
 def Bundle.problems (clusters : List ClusterNode) (objects : List AnyObject) : List String :=
   let keys := objects.map (·.key)
-  let claims := objects.flatMap (·.claimKeys)
+  let claims := objects.flatMap (·.claimKeys objects)
   let duplicate : Option String × ObjectId → String
     | (cluster, id) => (if id.isNamespace then s!"namespace {id.name} is declared more than once"
         else s!"duplicate object {id}") ++ clusterSuffix cluster
   let claimProblem : Option String × ObjectId → String
     | (cluster, claim) =>
-      let users := objects.filter (fun o => o.cluster.map (·.name) == cluster && o.exclusiveClaims.contains claim)
-      s!"ReadWriteOnce claim {claim}{clusterSuffix cluster} is mounted by more than one workload: {String.intercalate ", " (users.map (toString ·.id))}"
+      let users := objects.filter (fun o => o.cluster.map (·.name) == cluster && (o.claims objects).contains claim)
+      let workloads := String.intercalate ", " (users.map (toString ·.id))
+      s!"ReadWriteOnce claim {claim}{clusterSuffix cluster} is mounted by more than one {if users.length > 1 then "workload" else "pod"}: {workloads}"
   (keys.filter fun k => keys.count k > 1).eraseDups.map duplicate
     ++ (claims.filter fun c => claims.count c > 1).eraseDups.map claimProblem
     ++ (Bundle.undeclaredNamespaces objects).map (fun (cluster, ns) =>
