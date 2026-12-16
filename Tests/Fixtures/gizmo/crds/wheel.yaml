@@ -1,0 +1,9 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: wheels.example.com
+spec:
+  group: example.com
+  scope: Cluster
+  names: {kind: Wheel, plural: wheels}
+  versions: []

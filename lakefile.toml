@@ -11,6 +11,8 @@ subDir = "regex"
 
 [[lean_lib]]
 name = "Togepi"
+roots = ["Togepi", "Togepi.Helm"]
+precompileModules = true
 
 [[lean_lib]]
 name = "L4YAML"

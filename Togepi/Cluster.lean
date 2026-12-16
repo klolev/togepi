@@ -4,6 +4,7 @@ public import Togepi.Core.Bundle
 public import Togepi.Admission
 public import Togepi.Core.YamlParse
 public import Togepi.Core.Base64
+public import Togepi.Helm.Package
 
 @[expose] public section
 
@@ -285,7 +286,7 @@ def Kubeconfig.render (cluster : Kubeconfig) (chart : Chart) : IO (List Json) :=
   let hooks := ((release.getObjValAs? (List Json) "hooks").toOption.getD []).filterMap
     (·.getObjValAs? String "manifest" |>.toOption)
   let manifests := ((release.getObjValAs? String "manifest").toOption.toList ++ hooks)
-  let documents ← IO.ofExcept (Yaml.parse ("\n---\n".intercalate manifests))
+  let documents ← IO.ofExcept (manifests.flatMap Helm.pieces |>.filter (!Helm.blank ·) |>.mapM Helm.readYaml)
   return documents.filter (·.getObjVal? "kind" |>.isOk)
 
 def renderedAs (o : AnyObject) (document : Json) : Bool :=
@@ -301,34 +302,61 @@ def Kubeconfig.fetch (cluster : Kubeconfig) (id : ObjectId) : IO (Option Json) :
   | .ok items => return items.head?
   | .error _ => return some object
 
+def fills (live : String) (pattern : List String) : Bool :=
+  match pattern with
+  | [] => true
+  | first :: rest => live.startsWith first && go (live.drop first.length).toString rest
+where
+  go (live : String) : List String → Bool
+    | [] => live.isEmpty
+    | [last] => live.endsWith last
+    | next :: rest => match live.splitOn next with
+      | _ :: after@(_ :: _) => next.isEmpty || go (next.intercalate after) rest
+      | _ => false
+
+def filled (live text : String) : Option String :=
+  if fills live (text.splitOn generatedValue) then some live else
+  let (lines, others) := (text.splitOn "\n", live.splitOn "\n")
+  if lines.length != others.length then none else
+    "\n".intercalate <$> (lines.zip others).mapM fun (line, other) =>
+      if !line.contains generatedValue then some line
+      else if fills other (line.splitOn generatedValue) then some other else none
+
 partial def restored (live json : Json) : Option Json :=
   match json with
   | .obj fields => do
     return Json.mkObj (← fields.toList.mapM fun (key, value) => return (key, ← restored (live.getObjValD key) value))
   | .arr items => do
     return .arr (← items.mapIdxM fun index value => restored ((live.getArrVal? index).toOption.getD .null) value)
-  | .str text => if !text.contains generatedValue then some json else if live == .null then none else some live
+  | .str text => if !text.contains generatedValue then some json else live.getStr?.toOption.bind (Json.str <$> filled · text)
   | json => some json
+
+def readableSecret (live : Json) : Json :=
+  match live.getObjValD "data", live.getObjValD "kind" with
+  | .obj data, .str "Secret" => live.setObjVal! "stringData" <| Json.mkObj <| data.toList.filterMap fun (key, value) => do
+      return (key, .str (← String.fromUTF8? (← base64Decode (← value.getStr?.toOption))))
+  | _, _ => live
 
 def Kubeconfig.lookup (cluster : Kubeconfig) (objects : List AnyObject) : IO (List AnyObject) := do
   let charts := (objects.filterMap (·.chart)).foldl (fun seen chart => if seen.contains chart then seen else seen ++ [chart]) []
-  let mut rendered : List (Chart × List Json) := []
+  let mut filled : List (Chart × List (ObjectId × Json)) := []
   for chart in charts do
-    rendered := rendered ++ [(chart, ← cluster.render chart)]
-  let charts := rendered
+    let members := objects.filter (·.chart == some chart)
+    let fill (source : AnyObject → IO (Option Json)) : IO (List (ObjectId × Json)) := members.filterMapM fun o => do
+      return (restored ((← source o).getD .null) o.json).map (o.id, ·)
+    let deployed (o : AnyObject) : IO (Option Json) := return (← cluster.fetch o.id).map readableSecret
+    let running ← if chart.lookup then pure [] else fill deployed
+    if running.length == members.length then filled := (chart, running) :: filled; continue
+    let documents ← cluster.render chart
+    filled := (chart, ← fill fun o => match documents.find? (renderedAs o) with
+      | some document => pure (some document)
+      | none => deployed o) :: filled
+  let known := filled
   objects.mapM fun o => do
-    let some (_, documents) := o.chart.bind fun chart => charts.find? (·.1 == chart) | return o
-    match documents.find? (renderedAs o) with
-    | some document =>
-      let document := match o.id.ns, document.getObjVal? "metadata" with
-        | some ns, .ok metadata => document.setObjVal! "metadata" (metadata.setObjVal! "namespace" ns)
-        | _, _ => document
-      return { o with json := document }
-    | none =>
-      unless o.json.compress.contains generatedValue do return o
-      let some json := restored ((← cluster.fetch o.id).getD .null) o.json
-        | throw <| .userError s!"{o.id} has values its chart generates, but neither the chart's live render nor the cluster has them"
-      return { o with json }
+    let some chart := o.chart | return o
+    let some json := (known.lookup chart).bind (·.lookup o.id)
+      | throw <| .userError s!"{o.id} has values its chart generates, but neither helm's render on {cluster} nor the cluster has them"
+    return { o with json }
 
 def connectionsFile : System.FilePath := "togepi.clusters.yaml"
 

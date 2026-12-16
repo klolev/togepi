@@ -1,6 +1,6 @@
 module
 
-public import Togepi.Template
+public import Togepi.Helm.Package
 
 @[expose] public section
 
@@ -9,14 +9,7 @@ open Lean (Json)
 namespace Togepi
 
 open Template (Expression Node Parsed)
-
-structure ChartSource where
-  path : List String := []
-  templates : List Parsed
-  files : List (String × String) := []
-  values : Json := .null
-  schema : Json := .null
-  switches : List (List String) := []
+open Helm (Package)
 
 inductive Shape
   | node (opened : Bool) (fields : List (String × Shape))
@@ -139,7 +132,8 @@ mutual
 
 partial def evaluate (dot : Origins) : Expression → ReadM Origins
   | .dot => pure dot
-  | .constant => pure []
+  | .constant _ => pure []
+  | .group value => evaluate dot value
   | .text value => pure [.text value]
   | .variable name => return ((← get).variables.lookup name).getD []
   | .field target name => do select (← evaluate dot target) name
@@ -154,6 +148,9 @@ partial def evaluate (dot : Origins) : Expression → ReadM Origins
     let values ← evaluate dot value
     let origins ← evaluate dot target
     let keys := (← evaluate dot key).filterMap fun | .text name => some name | _ => none
+    let target : Expression := match target with
+      | .group target => target
+      | target => target
     let (.variable name, [key]) := (target, keys) | release values; return origins
     unless origins.all (· matches .record _) do release values
     let changed := origins.map (withField key values)
@@ -207,6 +204,7 @@ partial def enter (name : String) (context : Origins) (body : List Node) : ReadM
 partial def run (dot : Origins) (body : List Node) : ReadM Unit :=
   for node in body do
     match node with
+    | .text _ | .documents _ | .leave _ => pure ()
     | .output value => discard <| evaluate dot value
     | .declare name value => do declare name (← evaluate dot value)
     | .assign name value => do let value ← evaluate dot value; update name (join · value)
@@ -228,17 +226,19 @@ partial def embedded : Json → List Parsed
   | .obj fields => fields.toList.flatMap (embedded ·.2)
   | _ => []
 
-def shapeOf (charts : List ChartSource) : Except String Shape := do
+def shapeOf (package : Package) : Except String Shape := do
+  let charts := package.all
   let sources : Sources :=
-    { definitions := charts.flatMap fun chart => chart.templates.flatMap (·.definitions)
-      files := charts.flatMap fun chart => chart.files.map fun (name, text) => (chart.path, name, text) }
+    { definitions := charts.flatMap fun (_, chart) => chart.definitions.map fun (name, body) => ((name.splitOn "\x00").getLastD "", body)
+      files := charts.flatMap fun (path, chart) => chart.files.map fun (name, text) => (path, name, text) }
   let readAll : ReadM Unit := do
-    for chart in charts do
-      for path in chart.switches do modify fun s => { s with shape := s.shape.adjust id path }
-      for (template, index) in (chart.templates ++ embedded chart.values).zipIdx do
-        enter s!"{chart.path}#{index}" [.root chart.path] template.nodes
+    for (path, chart) in charts do
+      for condition in chart.conditions do modify fun s => { s with shape := s.shape.adjust id (path.dropLast ++ condition) }
+      for tag in chart.tags do modify fun s => { s with shape := s.shape.adjust id ["tags", tag] }
+      let bodies := chart.templates.map (·.2) ++ (embedded chart.values).map (·.nodes)
+      for (body, index) in bodies.zipIdx do enter s!"{path}#{index}" [.root path] body
   let ((), reading) ← (readAll.run sources).run {}
-  return charts.foldl (fun shape chart => shape.adjust (·.addKeys chart.values) chart.path) reading.shape
+  return charts.foldl (fun shape (path, chart) => shape.adjust (·.addKeys chart.values) path) reading.shape
 
 end Reader
 

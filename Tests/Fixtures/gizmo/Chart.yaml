@@ -1,0 +1,13 @@
+apiVersion: v2
+name: gizmo
+version: 1.2.3
+appVersion: "4.5"
+kubeVersion: ">=1.25.0-0"
+dependencies:
+- name: store
+  version: 0.1.0
+  condition: store.enabled
+- name: store
+  alias: archive
+  version: 0.1.0
+  tags: [archive]

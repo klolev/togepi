@@ -1,4 +1,3 @@
-import Togepi.Generate
 import Togepi.Cluster
 open Lean Togepi
 
@@ -8,20 +7,19 @@ def secret (password size : String) : Json := json% {
   "apiVersion": "v1", "kind": "Secret", "metadata": { "name": "login" },
   "data": { "password": $password, "size": $size } }
 
-def config (second : String) : Json := json% {
+def config (token level : String) : Json := json% {
   "apiVersion": "v1", "kind": "ConfigMap", "metadata": { "name": "settings" },
-  "data": { "app.conf": $(s!"level: info\n{second}\nport: 80") } }
-
-#guard (maskRandom "app" true [secret "a" "1", config "token: x"] [config "token: y", secret "b" "1"]).toOption ==
-  some [secret generatedValue "1", config generatedValue]
-
-#guard (maskRandom "app" false [secret "a" "1"] [secret "a" "1"]).toOption == some [secret "a" "1"]
-
-#guard maskRandom "app" false [secret "a" "1"] [secret "b" "1"] matches .error
-  "app: Secret login gets new random values on every render (data.password), so every togepi generate would replace them on the cluster; if the chart uses Helm's lookup to reuse them, set lookup := true on its release"
+  "data": { "app.conf": $(s!"level: {level}\ntoken: {token}\nport: 80") } }
 
 #guard restored (secret "live" "1") (secret generatedValue "2") == some (secret "live" "2")
 #guard restored .null (secret generatedValue "2") == none
 #guard restored .null (secret "a" "2") == some (secret "a" "2")
+
+#guard restored (config "live" "info") (config generatedValue "info") == some (config "live" "info")
+#guard restored (config "live" "info") (config generatedValue "debug") == some (config "live" "debug")
+#guard restored (config "two\nlines" "info") (config generatedValue "info") == some (config "two\nlines" "info")
+#guard restored (config "two\nlines" "info") (config generatedValue "debug") == none
+
+#guard (readableSecret (json% { "kind": "Secret", "data": { "password": "aGk=" } })).getObjValD "stringData" == json% { "password": "hi" }
 
 end Tests.Random

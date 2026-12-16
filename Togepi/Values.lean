@@ -99,12 +99,12 @@ where
 
 end Values
 
-def Codegen.valuesModule (moduleName : String) (charts : List ChartSource) : Except String String := do
-  let shape ← Reader.shapeOf charts
-  let schema := charts.foldl (init := Json.null) fun schema chart =>
-    if chart.schema == .null then schema else Values.graft schema (Values.normalize chart.schema [] chart.schema) chart.path
+def Codegen.valuesModule (moduleName : String) (package : Helm.Package) : Except String String := do
+  let shape ← Reader.shapeOf package
+  let schema := package.all.foldl (init := Json.null) fun schema (path, chart) =>
+    if chart.schema == .null then schema else Values.graft schema (Values.normalize chart.schema [] chart.schema) path
   let ((), state) := (Values.record "Values" shape schema "").run { names := ["Values"] }
-  return s!"import Togepi\nopen Lean (Json ToJson toJson FromJson fromJson? JsonNumber)\nopen Togepi\n\nnamespace {moduleName}\n\n{"\n".intercalate state.declarations.toList}\ndef values (values : Values) : Json := toJson values\n\nend {moduleName}\n"
+  return s!"import Togepi\nopen Lean (Json ToJson toJson FromJson fromJson? JsonNumber)\nopen Togepi\n\nnamespace {moduleName}\n\n{"\n".intercalate state.declarations.toList}\nend {moduleName}\n"
 
 def unpacked (archive target : System.FilePath) : IO Bool := do
   if ← target.pathExists then return true
@@ -120,58 +120,82 @@ def chartDirectories (directory : System.FilePath) : IO (List System.FilePath) :
   let entries := ((← directory.readDir).map (·.path)).qsort (·.toString < ·.toString)
   entries.toList.filterM fun path => (path / "Chart.yaml").pathExists
 
-def yamlFile (path : System.FilePath) : IO Json := do
-  unless ← path.pathExists do return .null
-  return (← IO.ofExcept ((Yaml.parse (← IO.FS.readFile path)).mapError (IO.userError s!"{path}: {·}"))).headD .null
+def yamlFile (path : System.FilePath) (plainAsText := false) : IO Json := do
+  if !(← path.pathExists) then return .null
+  let text ← IO.FS.readFile path
+  let parsed := if plainAsText then return ((← Yaml.parse text (plainAsText := true)).head?).getD .null else Helm.readYaml text
+  IO.ofExcept (parsed.mapError (IO.userError s!"{path}: {·}"))
 
-partial def readChart (directory : System.FilePath) (path : List String) : IO (List ChartSource) := do
+def goMetadata (metadata : Json) : Json :=
+  let text (key : String) : Json := .str ((metadata.getObjValAs? String key).toOption.getD "")
+  let kept (key : String) : Json := metadata.getObjValD key
+  Json.mkObj
+    [ ("Name", text "name"), ("Version", text "version"), ("AppVersion", text "appVersion"), ("Type", text "type")
+    , ("Description", text "description"), ("Home", text "home"), ("Icon", text "icon"), ("KubeVersion", text "kubeVersion")
+    , ("APIVersion", text "apiVersion"), ("Annotations", kept "annotations"), ("Keywords", kept "keywords"), ("Sources", kept "sources")
+    , ("Maintainers", kept "maintainers"), ("Deprecated", .bool (kept "deprecated" == .bool true)) ]
+
+partial def readChart (directory : System.FilePath) (name : Option String := none) (conditions : List (List String) := [])
+    (tags : List String := []) : IO Helm.Package := do
   let relative (file : System.FilePath) := (file.toString.drop (directory.toString.length + 1)).toString
   let paths := (← directory.walkDir (enter := fun file => pure (file != directory / "charts"))).qsort (·.toString < ·.toString)
   let mut templates := []
+  let mut definitions := []
   let mut files := []
+  let mut crds := []
   for file in paths do
     if ← file.isDir then continue
-    let name := relative file
-    let some text ← (some <$> IO.FS.readFile file) <|> pure none | continue
-    if name.startsWith "templates/" then
-      templates := templates ++ [← IO.ofExcept ((Template.parse text).mapError (IO.userError s!"{name}: {·}"))]
-    else if (text.splitOn "{{").length > 1 then files := files ++ [(name, text)]
+    let path := relative file
+    let bytes ← IO.FS.readBinFile file
+    let text := (String.fromUTF8? bytes).getD (Helm.binaryMark ++ base64 bytes)
+    if path.startsWith "templates/" then
+      let parsed ← IO.ofExcept ((Template.parse text).mapError (IO.userError s!"{path}: {·}"))
+      templates := templates ++ [(path, parsed.nodes)]
+      definitions := definitions ++ parsed.definitions.reverse.map fun (name, body) => (s!"{path}\x00{name}", body)
+    else
+      if path.startsWith "crds/" && (path.endsWith ".yaml" || path.endsWith ".yml") then
+        let parsed := (Helm.pieces text).filter (!Helm.blank ·) |>.mapM Helm.readYaml
+        crds := crds ++ (← IO.ofExcept (parsed.mapError (IO.userError s!"{path}: {·}")))
+      files := files ++ [(path, text)]
+  let metadata ← yamlFile (directory / "Chart.yaml") (plainAsText := true)
   let dependencies ← [directory / "Chart.yaml", directory / "requirements.yaml"].flatMapM fun file => do
     return ((← yamlFile file).getObjValAs? (List Json) "dependencies").toOption.getD []
-  let switches := dependencies.flatMap fun dependency =>
-    (((Codegen.str? dependency "condition").getD "").splitOn ",").filterMap (fun condition =>
-      let condition := condition.trimAscii.toString
-      if condition.isEmpty then none else some (path ++ condition.splitOn "."))
-    ++ ((dependency.getObjValAs? (List String) "tags").toOption.getD []).map (["tags", ·])
+  if dependencies.any fun dependency => (Codegen.obj? dependency "import-values").isSome then
+    throw <| .userError "togepi doesn't support import-values yet"
   let schemaFile := directory / "values.schema.json"
   let schema ← if ← schemaFile.pathExists then
       IO.ofExcept ((Json.parse (← IO.FS.readFile schemaFile)).mapError (IO.userError s!"{schemaFile}: {·}"))
     else pure .null
-  let chart : ChartSource := { path, templates, files, values := ← yamlFile (directory / "values.yaml"), schema, switches }
   let nested := directory / "charts"
+  let mut directories ← chartDirectories nested
   if ← nested.pathExists then
     for entry in ← nested.readDir do
       if entry.fileName.endsWith ".tgz" then
         let target := nested / s!"{entry.fileName}.unpacked"
-        discard <| unpacked entry.path target
-  let unpackedCharts ← if ← nested.pathExists then
-      (← nested.readDir).toList.flatMapM fun entry =>
-        if entry.fileName.endsWith ".unpacked" then chartDirectories entry.path else pure []
-    else pure []
-  let children ← ((← chartDirectories nested) ++ unpackedCharts).flatMapM fun child => do
+        if ← unpacked entry.path target then directories := directories ++ (← chartDirectories target)
+  let children ← directories.flatMapM fun child => do
     let some name := Codegen.str? (← yamlFile (child / "Chart.yaml")) "name" | return []
     let declared := dependencies.filter (Codegen.str? · "name" == some name)
-    let names := if declared.isEmpty then [name] else declared.map fun dependency => (Codegen.str? dependency "alias").getD name
-    names.flatMapM fun name => readChart child (path ++ [name])
-  return chart :: children
+    if declared.isEmpty then return [← readChart child]
+    declared.mapM fun dependency =>
+      let conditions := (((Codegen.str? dependency "condition").getD "").splitOn ",").filterMap fun condition =>
+        let condition := condition.trimAscii.toString
+        if condition.isEmpty then none else some (condition.splitOn ".")
+      readChart child (Codegen.str? dependency "alias") conditions ((dependency.getObjValAs? (List String) "tags").toOption.getD [])
+  let content := (Json.arr ((templates.map (·.2) ++ definitions.map (·.2)).flatten.map Template.Node.toJson).toArray).compress
+  let names := content.splitOn ".yaml\""  |>.map fun part => ((part.splitOn "/").getLast?.getD "")
+  templates := templates.map fun (path, nodes) =>
+    if names.contains ((Helm.baseName path).dropEnd 5).toString then (path, nodes) else (path, (Helm.separated true true nodes).1)
+  let usesFiles := content.contains "\"Files\""
+  let name := name.getD ((Codegen.str? metadata "name").getD "")
+  return { name, metadata := (goMetadata metadata).setObjVal! "Name" name
+           values := ← yamlFile (directory / "values.yaml"), schema, conditions, tags, templates, definitions
+           files := if usesFiles then files else [], crds, children }
 
-def valuesSource (moduleName : String) (archive : System.FilePath) (cache : System.FilePath) : IO (Option String) := do
+def chartPackage (archive cache : System.FilePath) : IO (Option Helm.Package) := do
   let directory := cache / "charts" / archive.fileName.getD "chart"
   unless ← unpacked archive directory do return none
   let [chart] ← chartDirectories directory | return none
-  try return some (← IO.ofExcept (Codegen.valuesModule moduleName (← readChart chart [])))
-  catch error =>
-    IO.eprintln s!"{moduleName}: its values aren't typed, because togepi can't read its templates: {error}"
-    return some s!"import Togepi\nopen Lean (Json)\n\nnamespace {moduleName}\n\nabbrev Values := Json\n\ndef values (values : Values) : Json := values\n\nend {moduleName}\n"
+  return some (← readChart chart)
 
 end Togepi

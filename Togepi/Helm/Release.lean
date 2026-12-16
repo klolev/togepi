@@ -1,0 +1,60 @@
+module
+
+public import Togepi.Helm.Package
+public import Togepi.Schema
+public import Togepi.Cluster
+public import Togepi.Builder
+
+@[expose] public section
+
+open Lean (Json)
+
+namespace Togepi.Helm
+
+structure Packaged where
+  archive : String
+  package : Except String Package
+  schemas : Schemas
+  lookup : Bool
+
+def clusterScopedKinds : List String :=
+  [ "Namespace", "Node", "PersistentVolume", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition"
+  , "StorageClass", "CSIDriver", "CSINode", "VolumeAttachment", "VolumeAttributesClass", "PriorityClass", "RuntimeClass", "IngressClass"
+  , "MutatingWebhookConfiguration", "ValidatingWebhookConfiguration", "MutatingAdmissionPolicy", "MutatingAdmissionPolicyBinding"
+  , "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "APIService", "CertificateSigningRequest", "ClusterTrustBundle"
+  , "FlowSchema", "PriorityLevelConfiguration", "DeviceClass", "ResourceSlice", "ServiceCIDR", "IPAddress" ]
+
+def placed (schemas : Schemas) (ns : Namespace) (object : Json) : Json :=
+  let kind := (object.getObjValAs? String "kind").toOption.getD ""
+  let clusterScoped := match (Codegen.gvk object).bind (List.lookup · schemas.scopes) with
+    | some scope => scope == "Cluster"
+    | none => clusterScopedKinds.contains kind
+  let metadata := (object.getObjVal? "metadata").toOption.getD (Json.mkObj [])
+  if clusterScoped || (metadata.getObjVal? "namespace").isOk then object
+  else object.setObjVal! "metadata" (metadata.setObjVal! "namespace" ns)
+
+partial def generated : Json → Bool
+  | .str text => text.contains generatedValue
+  | .arr items => items.any generated
+  | .obj fields => fields.any fun _ value => generated value
+  | _ => false
+
+def refused (name message : String) : AnyObject :=
+  { id := ⟨⟨"", "v1", "Chart"⟩, name, none⟩, json := .null, problems := [message], rendered := true }
+
+def Packaged.objects (chart : Packaged) (values : Json) (name : String) (capabilities : Capabilities) (ns : Namespace) : List AnyObject :=
+  match chart.package.bind (render · values name ns capabilities) with
+  | .error message => [refused name message]
+  | .ok objects => objects.map fun object =>
+    let json := placed chart.schemas ns object
+    match ObjectId.ofJson? json with
+    | none => refused name s!"{name} renders an object without a name: {(json.compress.take 100)}"
+    | some id =>
+      { id, json, rendered := true
+        chart := if generated json then some { archive := chart.archive, release := name, values, releaseNamespace := ns, lookup := chart.lookup } else none
+        problems := if id.isCustomResourceDefinition then [] else ((chart.schemas.check json).getD []).map (s!"{id}: {·}") }
+
+def Packaged.release (chart : Packaged) (values : Json) (name : String) (capabilities : Capabilities) : Namespaced Unit :=
+  fun ns => Builder.emit (chart.objects values name capabilities ns)
+
+end Togepi.Helm

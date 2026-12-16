@@ -131,8 +131,7 @@ def buildModule (module : Name) (failure : String) : IO Unit := do
   let lines := (build.stdout ++ build.stderr).splitOn "\n" |>.filter fun line => !line.startsWith "trace: "
   unless build.exitCode == 0 do throw <| .userError s!"{failure}\n{"\n".intercalate lines}"
 
-unsafe def loadDependencies (name : String) : IO (Name × Dependencies) := do
-  generateValues (← currentLock) cache "Vendor"
+unsafe def loadDependencies (name : String) : IO Dependencies := do
   let module ← match ← definingModule name.toName (← projectModules) with
     | some module => pure module
     | none => do
@@ -141,14 +140,14 @@ unsafe def loadDependencies (name : String) : IO (Name × Dependencies) := do
         | throw <| .userError s!"{name} not found in this project's built modules; see what lake build says"
       pure module
   buildModule module s!"{module} doesn't build:"
-  return (module, ← load Dependencies ``Dependencies name.toName)
+  load Dependencies ``Dependencies name.toName
 
 def generateVendor (dependencies : Dependencies) : IO Unit := do
   let modules ← generate dependencies (← currentLock) cache "Vendor" (← History.read historyFile)
   IO.println s!"generated {modules.length} modules in Vendor/"
 
 unsafe def update (name : String) : IO UInt32 := reporting do
-  let (module, dependencies) ← loadDependencies name
+  let dependencies ← loadDependencies name
   let previous ← currentLock
   let locked ← resolveAll dependencies cache
   IO.FS.writeFile "togepi.lock" (lockfileYaml locked name)
@@ -157,10 +156,9 @@ unsafe def update (name : String) : IO UInt32 := reporting do
   History.write historyFile
     (← advanceHistory dependencies previous (← readLock "togepi.lock") (← History.read historyFile) cache)
   generateVendor dependencies
-  buildModule module s!"{module} no longer fits its charts' values: fix it, then run togepi generate {name}"
 
 unsafe def prune (name : String) (manifests : List String) : IO UInt32 := reporting do
-  let (_, dependencies) ← loadDependencies name
+  let dependencies ← loadDependencies name
   let some repository ← Repository.current
     | throw <| .userError "this project isn't committed to git, so togepi can't tell which versions are deployed"
   if manifests.isEmpty then
@@ -193,7 +191,7 @@ unsafe def prune (name : String) (manifests : List String) : IO UInt32 := report
   generateVendor dependencies
 
 unsafe def regenerate (name : String) : IO UInt32 := reporting do
-  generateVendor (← loadDependencies name).2
+  generateVendor (← loadDependencies name)
 
 unsafe def reconcile (action : Manifest → String → Connections → IO String) (name : String)
     (context : Option String := none) : IO UInt32 := reporting do

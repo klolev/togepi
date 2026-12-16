@@ -217,7 +217,7 @@ def choose (name : String) (requested : String) (requirement : Requirement) (ava
 def resolveOne (cache : System.FilePath) (name : String) (d : Dependency) : ResolveM Locked := do
   let (requested, requirement) ← requirementOf name d
   match d.source with
-  | .helm repository chart _ =>
+  | .helm repository chart =>
     let versions ← IO.ofExcept (chartVersions repository chart (← helmIndex repository))
     let version ← choose name requested requirement (versions.map (·.version))
     let some chosen := versions.find? (·.version == version) | throw <| .userError s!"{name}: {version} vanished"

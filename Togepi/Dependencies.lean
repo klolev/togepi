@@ -23,13 +23,8 @@ def Version.isRange : Version → Bool
   | .constraint text => (Requirement.parse? text).any (·.isRange)
   | .follows .. => false
 
-structure Release where
-  name : Option String := none
-  values : Lean.Json := .null
-  lookup : Bool := false
-
 inductive Source
-  | helm (repository chart : String) (release : Release := {})
+  | helm (repository chart : String)
   | github (repository : String) (asset : Option String := none)
   | image (repository : String)
   | url (locations : Resolved → List String)

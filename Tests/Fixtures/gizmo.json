@@ -1,0 +1,325 @@
+[
+ {
+  "values": {},
+  "objects": [
+   {
+    "apiVersion": "apiextensions.k8s.io/v1",
+    "kind": "CustomResourceDefinition",
+    "metadata": {
+     "name": "wheels.example.com"
+    },
+    "spec": {
+     "group": "example.com",
+     "names": {
+      "kind": "Wheel",
+      "plural": "wheels"
+     },
+     "scope": "Cluster",
+     "versions": []
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "kind": "ServiceAccount",
+    "metadata": {
+     "name": "static"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "root": "false",
+     "template": "gizmo/charts/store/templates/claim.yaml",
+     "values": "{\"class\":\"slow\",\"enabled\":true,\"global\":{\"region\":\"east\",\"zone\":\"a\"},\"size\":5}"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "x-store"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "arithmetic": "[\n  \"3\",\n  \"-2\",\n  \"24\",\n  \"3\",\n  \"-1\",\n  \"5\",\n  \"5\",\n  \"2.5\",\n  \"3\",\n  \"1\",\n  \"2\",\n  \"2.35\"\n]",
+     "conversion": "[\n  \"12\",\n  \"1000000\",\n  \"0\",\n  \"7\",\n  \"1\",\n  \"\\u003cnil\\u003e\",\n  \"[1 a \\u003cnil\\u003e]\"\n]",
+     "durations": "[\n  \"false\",\n  \"true\"\n]",
+     "files": "[\n  \"echo {{ .Release.Name }}\\nexit 0\\n\",\n  \"\",\n  \"2\",\n  \"echo x\\nexit 0\\n\"\n]",
+     "floats": "[\n  \"1e+06\",\n  \"0.5\",\n  \"1e+20\",\n  \"1e-05\",\n  \"2\",\n  \"1.23456789e+08\",\n  \"100000\"\n]",
+     "hashes": "[\n  \"48fc73632384568425187cf2ff6e5b6b714a9acaa9a688fedba9068af3756d74\",\n  \"2aa914859fd951a43a27711c1896a825a5778d7a\",\n  \"aMOpbGxv\",\n  \"hi\",\n  \"b3839d7a15f95bf0974abb79b3504378f20cb9adb30477c2ab8a2db9bed48cc4\"\n]",
+     "lists": "[\n  \"1\",\n  \"2\",\n  \"[2 3]\",\n  \"[1 2]\",\n  \"[2 1]\",\n  \"[1 2]\",\n  \"[1 3]\",\n  \"true\",\n  \"[1 a]\",\n  \"[a b]\",\n  \"1-a-2.5\",\n  \"[1 2]\",\n  \"[1 2]\",\n  \"[0 1]\",\n  \"[0 1 2]\",\n  \"[5 3 1]\",\n  \"[2]\",\n  \"[[1 2] [3]]\"\n]",
+     "logic": "[\n  \"0\",\n  \"3\",\n  \"true\",\n  \"5\",\n  \"5\",\n  \"6\",\n  \"7\",\n  \"y\",\n  \"true\",\n  \"false\",\n  \"true\",\n  \"true\",\n  \"true\",\n  \"true\",\n  \"true\",\n  \"true\"\n]",
+     "maps": "[\n  \"[deep drop keep]\",\n  \"map[keep:1]\",\n  \"map[drop:2 keep:1]\",\n  \"true\",\n  \"\",\n  \"1\",\n  \"9\",\n  \"map[a:1 b:3]\",\n  \"map[a:2 c:map[d:1 e:2]]\",\n  \"[1]\",\n  \"[1 2]\"\n]",
+     "parse": "[\n  \"map[a:map[b:[1 2]]]\",\n  \"map[a:1.5]\",\n  \"[1 true]\",\n  \"true\"\n]",
+     "paths": "[\n  \"b.txt\",\n  \"/a\",\n  \".gz\",\n  \"b/c\",\n  \"a+b%26c\"\n]",
+     "print": "[\n  \"5    42|ab   |00042 s [a 1 true \\u003cnil\\u003e map[b:2]] \\\"q\\\\\\\"\\\" true ff float64\",\n  \"3.14 1.234500e+03 0.1\",\n  \"%!d(string=a) %!s(int=5)\",\n  \"%!s(MISSING)\",\n  \"a%!(EXTRA int=1)\",\n  \"1 2a3b4 true\",\n  \"\\\"a\\\" \\\"1\\\"\",\n  \"'it's'\"\n]",
+     "recursion": "[\n  \"321\",\n  \"1\"\n]",
+     "regex": "[\n  \"true\",\n  \"12\",\n  \"baba\",\n  \"$1b$1\",\n  \"[a b c]\",\n  \"[a b]\",\n  \"1\\\\.5\\\\*\",\n  \"true\"\n]",
+     "release": "[\n  \"x\",\n  \"ns\",\n  \"Helm\",\n  \"true\",\n  \"1\",\n  \"gizmo/templates/functions.yaml\",\n  \"gizmo/templates\",\n  \"1.2.3\",\n  \"true\",\n  \"false\"\n]",
+     "text": "[\n  \"abc\",\n  \"ef\",\n  \"bc\",\n  \"Hello Big World\",\n  \"A\",\n  \"a-\",\n  \"1\",\n  \"a/b\",\n  \"ab\",\n  \"ababab\",\n  \"bbnbnb\",\n  \"true\",\n  \"true\",\n  \"a 1 b\"\n]",
+     "types": "[\n  \"int\",\n  \"float64\",\n  \"string\",\n  \"[]interface {}\",\n  \"map\",\n  \"true\",\n  \"invalid\",\n  \"bool\"\n]",
+     "versions": "[\n  \"true\",\n  \"false\",\n  \"true\",\n  \"true\",\n  \"2\",\n  \"true\"\n]"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "labels": {
+      "app": "gizmo",
+      "version": "4.5"
+     },
+     "name": "x-functions"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "block": "first\n  second\n\nthird\n",
+     "checksum": "2814",
+     "command": "sh|-c|echo {a,b}: # not a comment",
+     "folded": "one two\nthree",
+     "json": "{\"big\":1000000,\"block\":\"first\\n  second\\n\\nthird\\n\",\"command\":[\"sh\",\"-c\",\"echo {a,b}: # not a comment\"],\"empty\":\"\",\"global\":{\"region\":\"east\"},\"list\":[\"a\",1,true,null,{\"b\":2}],\"nested\":{\"deep\":{\"x\":1},\"drop\":2,\"keep\":1},\"ratio\":0.5,\"replicas\":1,\"store\":{\"class\":\"slow\",\"enabled\":true,\"global\":{\"region\":\"east\",\"zone\":\"a\"},\"size\":5},\"strings\":[\"yes\",\"1.0\",\"012\",\"2024-01-01\",\"a: b\",\"- a\",\"#x\",\" lead\",\"trail \",\"x #y\",\"null\",\"~\",\"0x1f\",\"1e3\",\"12:30:45\",\"\",\"*a\",\"@b\",\"é\",\"tab\\there\",\"100%\",\"{a}\",\"a,b\",\"multi\\nline\",\"multi\\nline\\n\",\"\\n\"],\"tags\":{\"archive\":false},\"text\":\"it's \\\"quoted\\\"\"}",
+     "raw": "{\"html\":\"<a&b>\"}",
+     "yaml": "big: 1000000\nblock: |\n  first\n    second\n\n  third\ncommand:\n- sh\n- -c\n- 'echo {a,b}: # not a comment'\nempty: \"\"\nglobal:\n  region: east\nlist:\n- a\n- 1\n- true\n- null\n- b: 2\nnested:\n  deep:\n    x: 1\n  drop: 2\n  keep: 1\nratio: 0.5\nreplicas: 1\nstore:\n  class: slow\n  enabled: true\n  global:\n    region: east\n    zone: a\n  size: 5\nstrings:\n- \"yes\"\n- \"1.0\"\n- \"012\"\n- \"2024-01-01\"\n- 'a: b'\n- '- a'\n- '#x'\n- ' lead'\n- 'trail '\n- 'x #y'\n- \"null\"\n- \"~\"\n- \"0x1f\"\n- \"1e3\"\n- \"12:30:45\"\n- \"\"\n- '*a'\n- '@b'\n- é\n- \"tab\\there\"\n- 100%\n- '{a}'\n- a,b\n- |-\n  multi\n  line\n- |\n  multi\n  line\n- |2+\n\ntags:\n  archive: false\ntext: it's \"quoted\"\n"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "shapes",
+     "namespace": "elsewhere"
+    }
+   }
+  ]
+ },
+ {
+  "values": {
+   "extra": {
+    "a": "1",
+    "skip": "2",
+    "z": "3"
+   },
+   "nested": {
+    "drop": null,
+    "deep": {
+     "y": 2
+    }
+   },
+   "global": {
+    "region": "north"
+   },
+   "store": {
+    "size": null,
+    "global": {
+     "zone": "b"
+    }
+   },
+   "tags": {
+    "archive": true
+   },
+   "archive": {
+    "class": "cold"
+   },
+   "replicas": 3
+  },
+  "objects": [
+   {
+    "apiVersion": "apiextensions.k8s.io/v1",
+    "kind": "CustomResourceDefinition",
+    "metadata": {
+     "name": "wheels.example.com"
+    },
+    "spec": {
+     "group": "example.com",
+     "names": {
+      "kind": "Wheel",
+      "plural": "wheels"
+     },
+     "scope": "Cluster",
+     "versions": []
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "kind": "ServiceAccount",
+    "metadata": {
+     "name": "static"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "root": "false",
+     "template": "gizmo/charts/archive/templates/claim.yaml",
+     "values": "{\"class\":\"cold\",\"global\":{\"region\":\"north\",\"zone\":\"a\"},\"size\":1}"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "x-archive"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "root": "false",
+     "template": "gizmo/charts/store/templates/claim.yaml",
+     "values": "{\"class\":\"slow\",\"enabled\":true,\"global\":{\"region\":\"north\",\"zone\":\"b\"}}"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "x-store"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "arithmetic": "[\n  \"3\",\n  \"-2\",\n  \"24\",\n  \"3\",\n  \"-1\",\n  \"5\",\n  \"5\",\n  \"2.5\",\n  \"3\",\n  \"1\",\n  \"2\",\n  \"2.35\"\n]",
+     "conversion": "[\n  \"12\",\n  \"1000000\",\n  \"0\",\n  \"7\",\n  \"1\",\n  \"\\u003cnil\\u003e\",\n  \"[1 a \\u003cnil\\u003e]\"\n]",
+     "durations": "[\n  \"false\",\n  \"true\"\n]",
+     "files": "[\n  \"echo {{ .Release.Name }}\\nexit 0\\n\",\n  \"\",\n  \"2\",\n  \"echo x\\nexit 0\\n\"\n]",
+     "floats": "[\n  \"1e+06\",\n  \"0.5\",\n  \"1e+20\",\n  \"1e-05\",\n  \"2\",\n  \"1.23456789e+08\",\n  \"100000\"\n]",
+     "hashes": "[\n  \"48fc73632384568425187cf2ff6e5b6b714a9acaa9a688fedba9068af3756d74\",\n  \"2aa914859fd951a43a27711c1896a825a5778d7a\",\n  \"aMOpbGxv\",\n  \"hi\",\n  \"b3839d7a15f95bf0974abb79b3504378f20cb9adb30477c2ab8a2db9bed48cc4\"\n]",
+     "lists": "[\n  \"1\",\n  \"2\",\n  \"[2 3]\",\n  \"[1 2]\",\n  \"[2 1]\",\n  \"[1 2]\",\n  \"[1 3]\",\n  \"true\",\n  \"[1 a]\",\n  \"[a b]\",\n  \"1-a-2.5\",\n  \"[1 2]\",\n  \"[1 2]\",\n  \"[0 1]\",\n  \"[0 1 2]\",\n  \"[5 3 1]\",\n  \"[2]\",\n  \"[[1 2] [3]]\"\n]",
+     "logic": "[\n  \"0\",\n  \"3\",\n  \"true\",\n  \"5\",\n  \"5\",\n  \"6\",\n  \"7\",\n  \"y\",\n  \"true\",\n  \"false\",\n  \"true\",\n  \"true\",\n  \"true\",\n  \"true\",\n  \"true\",\n  \"false\"\n]",
+     "maps": "[\n  \"[deep keep]\",\n  \"map[keep:1]\",\n  \"map[keep:1]\",\n  \"true\",\n  \"\",\n  \"1\",\n  \"2\",\n  \"map[a:1 b:3]\",\n  \"map[a:2 c:map[d:1 e:2]]\",\n  \"[1]\",\n  \"[1 2]\"\n]",
+     "parse": "[\n  \"map[a:map[b:[1 2]]]\",\n  \"map[a:1.5]\",\n  \"[1 true]\",\n  \"true\"\n]",
+     "paths": "[\n  \"b.txt\",\n  \"/a\",\n  \".gz\",\n  \"b/c\",\n  \"a+b%26c\"\n]",
+     "print": "[\n  \"5    42|ab   |00042 s [a 1 true \\u003cnil\\u003e map[b:2]] \\\"q\\\\\\\"\\\" true ff float64\",\n  \"3.14 1.234500e+03 0.1\",\n  \"%!d(string=a) %!s(int=5)\",\n  \"%!s(MISSING)\",\n  \"a%!(EXTRA int=1)\",\n  \"1 2a3b4 true\",\n  \"\\\"a\\\" \\\"1\\\"\",\n  \"'it's'\"\n]",
+     "recursion": "[\n  \"321\",\n  \"3\"\n]",
+     "regex": "[\n  \"true\",\n  \"12\",\n  \"baba\",\n  \"$1b$1\",\n  \"[a b c]\",\n  \"[a b]\",\n  \"1\\\\.5\\\\*\",\n  \"true\"\n]",
+     "release": "[\n  \"x\",\n  \"ns\",\n  \"Helm\",\n  \"true\",\n  \"1\",\n  \"gizmo/templates/functions.yaml\",\n  \"gizmo/templates\",\n  \"1.2.3\",\n  \"true\",\n  \"false\"\n]",
+     "text": "[\n  \"abc\",\n  \"ef\",\n  \"bc\",\n  \"Hello Big World\",\n  \"A\",\n  \"a-\",\n  \"1\",\n  \"a/b\",\n  \"ab\",\n  \"ababab\",\n  \"bbnbnb\",\n  \"true\",\n  \"true\",\n  \"a 1 b\"\n]",
+     "types": "[\n  \"int\",\n  \"float64\",\n  \"string\",\n  \"[]interface {}\",\n  \"map\",\n  \"true\",\n  \"invalid\",\n  \"bool\"\n]",
+     "versions": "[\n  \"true\",\n  \"false\",\n  \"true\",\n  \"true\",\n  \"2\",\n  \"true\"\n]"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "labels": {
+      "app": "gizmo",
+      "version": "4.5"
+     },
+     "name": "x-functions"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "block": "first\n  second\n\nthird\n",
+     "checksum": "2803",
+     "command": "sh|-c|echo {a,b}: # not a comment",
+     "folded": "one two\nthree",
+     "json": "{\"archive\":{\"class\":\"cold\",\"global\":{\"region\":\"north\",\"zone\":\"a\"},\"size\":1},\"big\":1000000,\"block\":\"first\\n  second\\n\\nthird\\n\",\"command\":[\"sh\",\"-c\",\"echo {a,b}: # not a comment\"],\"empty\":\"\",\"extra\":{\"a\":\"1\",\"skip\":\"2\",\"z\":\"3\"},\"global\":{\"region\":\"north\"},\"list\":[\"a\",1,true,null,{\"b\":2}],\"nested\":{\"deep\":{\"x\":1,\"y\":2},\"keep\":1},\"ratio\":0.5,\"replicas\":3,\"store\":{\"class\":\"slow\",\"enabled\":true,\"global\":{\"region\":\"north\",\"zone\":\"b\"}},\"strings\":[\"yes\",\"1.0\",\"012\",\"2024-01-01\",\"a: b\",\"- a\",\"#x\",\" lead\",\"trail \",\"x #y\",\"null\",\"~\",\"0x1f\",\"1e3\",\"12:30:45\",\"\",\"*a\",\"@b\",\"é\",\"tab\\there\",\"100%\",\"{a}\",\"a,b\",\"multi\\nline\",\"multi\\nline\\n\",\"\\n\"],\"tags\":{\"archive\":true},\"text\":\"it's \\\"quoted\\\"\"}",
+     "raw": "{\"html\":\"<a&b>\"}",
+     "yaml": "archive:\n  class: cold\n  global:\n    region: north\n    zone: a\n  size: 1\nbig: 1000000\nblock: |\n  first\n    second\n\n  third\ncommand:\n- sh\n- -c\n- 'echo {a,b}: # not a comment'\nempty: \"\"\nextra:\n  a: \"1\"\n  skip: \"2\"\n  z: \"3\"\nglobal:\n  region: north\nlist:\n- a\n- 1\n- true\n- null\n- b: 2\nnested:\n  deep:\n    x: 1\n    \"y\": 2\n  keep: 1\nratio: 0.5\nreplicas: 3\nstore:\n  class: slow\n  enabled: true\n  global:\n    region: north\n    zone: b\nstrings:\n- \"yes\"\n- \"1.0\"\n- \"012\"\n- \"2024-01-01\"\n- 'a: b'\n- '- a'\n- '#x'\n- ' lead'\n- 'trail '\n- 'x #y'\n- \"null\"\n- \"~\"\n- \"0x1f\"\n- \"1e3\"\n- \"12:30:45\"\n- \"\"\n- '*a'\n- '@b'\n- é\n- \"tab\\there\"\n- 100%\n- '{a}'\n- a,b\n- |-\n  multi\n  line\n- |\n  multi\n  line\n- |2+\n\ntags:\n  archive: true\ntext: it's \"quoted\"\n"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "shapes",
+     "namespace": "elsewhere"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "a": "1",
+     "z": "3"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "extra"
+    }
+   }
+  ]
+ },
+ {
+  "values": {
+   "extra": {
+    "a": "1",
+    "stop": "2",
+    "z": "3"
+   },
+   "store": {
+    "enabled": false
+   },
+   "strings": []
+  },
+  "objects": [
+   {
+    "apiVersion": "apiextensions.k8s.io/v1",
+    "kind": "CustomResourceDefinition",
+    "metadata": {
+     "name": "wheels.example.com"
+    },
+    "spec": {
+     "group": "example.com",
+     "names": {
+      "kind": "Wheel",
+      "plural": "wheels"
+     },
+     "scope": "Cluster",
+     "versions": []
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "kind": "ServiceAccount",
+    "metadata": {
+     "name": "static"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "arithmetic": "[\n  \"3\",\n  \"-2\",\n  \"24\",\n  \"3\",\n  \"-1\",\n  \"5\",\n  \"5\",\n  \"2.5\",\n  \"3\",\n  \"1\",\n  \"2\",\n  \"2.35\"\n]",
+     "conversion": "[\n  \"12\",\n  \"1000000\",\n  \"0\",\n  \"7\",\n  \"1\",\n  \"\\u003cnil\\u003e\",\n  \"[1 a \\u003cnil\\u003e]\"\n]",
+     "durations": "[\n  \"false\",\n  \"true\"\n]",
+     "files": "[\n  \"echo {{ .Release.Name }}\\nexit 0\\n\",\n  \"\",\n  \"2\",\n  \"echo x\\nexit 0\\n\"\n]",
+     "floats": "[\n  \"1e+06\",\n  \"0.5\",\n  \"1e+20\",\n  \"1e-05\",\n  \"2\",\n  \"1.23456789e+08\",\n  \"100000\"\n]",
+     "hashes": "[\n  \"48fc73632384568425187cf2ff6e5b6b714a9acaa9a688fedba9068af3756d74\",\n  \"2aa914859fd951a43a27711c1896a825a5778d7a\",\n  \"aMOpbGxv\",\n  \"hi\",\n  \"b3839d7a15f95bf0974abb79b3504378f20cb9adb30477c2ab8a2db9bed48cc4\"\n]",
+     "lists": "[\n  \"1\",\n  \"2\",\n  \"[2 3]\",\n  \"[1 2]\",\n  \"[2 1]\",\n  \"[1 2]\",\n  \"[1 3]\",\n  \"true\",\n  \"[1 a]\",\n  \"[a b]\",\n  \"1-a-2.5\",\n  \"[1 2]\",\n  \"[1 2]\",\n  \"[0 1]\",\n  \"[0 1 2]\",\n  \"[5 3 1]\",\n  \"[2]\",\n  \"[[1 2] [3]]\"\n]",
+     "logic": "[\n  \"0\",\n  \"3\",\n  \"true\",\n  \"5\",\n  \"5\",\n  \"6\",\n  \"7\",\n  \"y\",\n  \"true\",\n  \"false\",\n  \"true\",\n  \"true\",\n  \"true\",\n  \"true\",\n  \"true\",\n  \"true\"\n]",
+     "maps": "[\n  \"[deep drop keep]\",\n  \"map[keep:1]\",\n  \"map[drop:2 keep:1]\",\n  \"true\",\n  \"\",\n  \"1\",\n  \"9\",\n  \"map[a:1 b:3]\",\n  \"map[a:2 c:map[d:1 e:2]]\",\n  \"[1]\",\n  \"[1 2]\"\n]",
+     "parse": "[\n  \"map[a:map[b:[1 2]]]\",\n  \"map[a:1.5]\",\n  \"[1 true]\",\n  \"true\"\n]",
+     "paths": "[\n  \"b.txt\",\n  \"/a\",\n  \".gz\",\n  \"b/c\",\n  \"a+b%26c\"\n]",
+     "print": "[\n  \"5    42|ab   |00042 s [a 1 true \\u003cnil\\u003e map[b:2]] \\\"q\\\\\\\"\\\" true ff float64\",\n  \"3.14 1.234500e+03 0.1\",\n  \"%!d(string=a) %!s(int=5)\",\n  \"%!s(MISSING)\",\n  \"a%!(EXTRA int=1)\",\n  \"1 2a3b4 true\",\n  \"\\\"a\\\" \\\"1\\\"\",\n  \"'it's'\"\n]",
+     "recursion": "[\n  \"321\",\n  \"1\"\n]",
+     "regex": "[\n  \"true\",\n  \"12\",\n  \"baba\",\n  \"$1b$1\",\n  \"[a b c]\",\n  \"[a b]\",\n  \"1\\\\.5\\\\*\",\n  \"true\"\n]",
+     "release": "[\n  \"x\",\n  \"ns\",\n  \"Helm\",\n  \"true\",\n  \"1\",\n  \"gizmo/templates/functions.yaml\",\n  \"gizmo/templates\",\n  \"1.2.3\",\n  \"true\",\n  \"false\"\n]",
+     "text": "[\n  \"abc\",\n  \"ef\",\n  \"bc\",\n  \"Hello Big World\",\n  \"A\",\n  \"a-\",\n  \"1\",\n  \"a/b\",\n  \"ab\",\n  \"ababab\",\n  \"bbnbnb\",\n  \"true\",\n  \"true\",\n  \"a 1 b\"\n]",
+     "types": "[\n  \"int\",\n  \"float64\",\n  \"string\",\n  \"[]interface {}\",\n  \"map\",\n  \"true\",\n  \"invalid\",\n  \"bool\"\n]",
+     "versions": "[\n  \"true\",\n  \"false\",\n  \"true\",\n  \"true\",\n  \"2\",\n  \"true\"\n]"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "labels": {
+      "app": "gizmo",
+      "version": "4.5"
+     },
+     "name": "x-functions"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "block": "first\n  second\n\nthird\n",
+     "checksum": "2814",
+     "command": "sh|-c|echo {a,b}: # not a comment",
+     "folded": "one two\nthree",
+     "json": "{\"big\":1000000,\"block\":\"first\\n  second\\n\\nthird\\n\",\"command\":[\"sh\",\"-c\",\"echo {a,b}: # not a comment\"],\"empty\":\"\",\"extra\":{\"a\":\"1\",\"stop\":\"2\",\"z\":\"3\"},\"global\":{\"region\":\"east\"},\"list\":[\"a\",1,true,null,{\"b\":2}],\"nested\":{\"deep\":{\"x\":1},\"drop\":2,\"keep\":1},\"ratio\":0.5,\"replicas\":1,\"store\":{\"enabled\":false,\"size\":5},\"strings\":[],\"tags\":{\"archive\":false},\"text\":\"it's \\\"quoted\\\"\"}",
+     "raw": "{\"html\":\"<a&b>\"}",
+     "yaml": "big: 1000000\nblock: |\n  first\n    second\n\n  third\ncommand:\n- sh\n- -c\n- 'echo {a,b}: # not a comment'\nempty: \"\"\nextra:\n  a: \"1\"\n  stop: \"2\"\n  z: \"3\"\nglobal:\n  region: east\nlist:\n- a\n- 1\n- true\n- null\n- b: 2\nnested:\n  deep:\n    x: 1\n  drop: 2\n  keep: 1\nratio: 0.5\nreplicas: 1\nstore:\n  enabled: false\n  size: 5\nstrings: []\ntags:\n  archive: false\ntext: it's \"quoted\"\n"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "shapes",
+     "namespace": "elsewhere"
+    }
+   },
+   {
+    "apiVersion": "v1",
+    "data": {
+     "a": "1"
+    },
+    "kind": "ConfigMap",
+    "metadata": {
+     "name": "extra"
+    }
+   }
+  ]
+ }
+]

@@ -162,6 +162,4 @@ instance : ToJson Values where
     optionalField "script" value.script,
     optionalField "service" value.service].filterMap id)
 
-def values (values : Values) : Json := toJson values
-
 end Tests.Generated.Gadget

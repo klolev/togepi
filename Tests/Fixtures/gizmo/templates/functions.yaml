@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-functions
+  labels: {{- include "gizmo.labels" . | nindent 4 }}
+data:
+{{- range $name, $value := dict
+  "arithmetic" (list (add 1 2.0) (sub 5 7) (mul 2 3 4) (div 7 2) (mod -7 3) (max 1 5 3) (add1 "4") (divf 10 4) (mulf 1.5 2) (floor 1.7) (ceil 1.2) (round 2.345 2))
+  "floats" (list .Values.big .Values.ratio 1e20 0.00001 2.0 123456789.0 (float64 "100000"))
+  "conversion" (list (int "12") (int .Values.big) (int64 "x") (atoi "7") (toString 1.0) (toString nil) (toString (list 1 "a" nil)))
+  "types" (list (typeOf 1) (typeOf .Values.replicas) (typeOf "a") (typeOf .Values.list) (kindOf .Values) (kindIs "map" .Values.nested) (kindOf nil) (typeOf true))
+  "text" (list (trunc 3 "abcdef") (trunc -2 "abcdef") (substr 1 3 "abcdef") (title "hello big world") (upper "a") (trimSuffix "-" "a--") (trimPrefix "v" "v1") (trimAll "/" "/a/b/") (nospace " a b ") (repeat 3 "ab") (replace "a" "b" "banana") (contains "an" "banana") (hasPrefix "ba" "banana") (cat "a" 1 nil "b"))
+  "lists" (list (first (list 1 2)) (last (list 1 2)) (rest (list 1 2 3)) (initial (list 1 2 3)) (reverse (list 1 2)) (uniq (list 1 1 2)) (without (list 1 2 3) 2) (has 2 (list 1 2)) (compact (list 0 1 "" "a")) (sortAlpha (list "b" "a")) (join "-" (list 1 "a" nil 2.5)) (concat (list 1) (list 2)) (append (list 1) 2) (prepend (list 1) 0) (until 3) (untilStep 5 0 -2) (slice (list 1 2 3) 1 2) (chunk 2 (list 1 2 3)))
+  "maps" (list (keys .Values.nested | sortAlpha) (pick .Values.nested "keep") (omit .Values.nested "deep") (hasKey .Values.nested "keep") (get .Values.nested "none") (dig "deep" "x" 9 .Values.nested) (dig "deep" "y" 9 .Values.nested) (merge (dict "a" 1) (dict "a" 2 "b" 3)) (mergeOverwrite (dict "a" 1 "c" (dict "d" 1)) (dict "a" 2 "c" (dict "e" 2))) (values (dict "a" 1)) (pluck "a" (dict "a" 1) (dict "a" 2)))
+  "logic" (list (and 1 0 2) (or 0 "" 3) (not 0) (default 5 0) (default 5 nil) (default 5 6) (coalesce 0 "" 7) (ternary "y" "n" true) (empty (dict)) (all 1 0) (any 0 1) (eq 1 2 1) (ne "a" "b") (lt 1 2) (ge "b" "a") (eq .Values.replicas 1.0))
+  "print" (list (printf "%d %5d|%-5s|%05d %s %v %q %t %x %T" 5 42 "ab" 42 "s" .Values.list "q\"" true 255 1.5) (printf "%.2f %e %g" 3.14159 1234.5 0.1) (printf "%d %s" "a" 5) (printf "%s") (printf "a" 1) (print 1 2 "a" 3 "b" 4 true) (quote "a" nil 1) (squote "it's"))
+  "regex" (list (regexMatch "^a+$" "aaa") (regexFind "[0-9]+" "ab12c3") (regexReplaceAll "(a)(b)" "abab" "${2}$1") (regexReplaceAllLiteral "a" "aba" "$1") (regexSplit "," "a,b,c" -1) (regexFindAll "[a-z]" "a1b2c3" 2) (regexQuoteMeta "1.5*") (regexMatch "^[\\w-\\.]+$" "a-b.c"))
+  "versions" (list (semverCompare ">=1.20-0" "v1.31.2") (semverCompare "^1.2.0" "2.0.0") (semverCompare "<1.0.0 || >=3.0.0" "3.1.0") (semverCompare "~1.2" "1.2.9") (semver "1.2.3-rc.1").Minor (semverCompare ">=1.25.0-0" .Capabilities.KubeVersion.Version))
+  "hashes" (list (sha256sum "togepi") (sha1sum "togepi") (b64enc "héllo") (b64dec "aGk=") (sha256sum (include "gizmo.labels" .)))
+  "paths" (list (base "/a/b.txt") (dir "/a/b.txt") (ext "a.tar.gz") (clean "a/../b//c") (urlquery "a b&c"))
+  "files" (list (.Files.Get "files/run.sh") (.Files.Get "missing") (len (.Files.Lines "files/run.sh")) (tpl (.Files.Get "files/run.sh") .))
+  "release" (list .Release.Name .Release.Namespace .Release.Service .Release.IsInstall .Release.Revision .Template.Name .Template.BasePath .Chart.Version (.Capabilities.APIVersions.Has "apps/v1") (.Capabilities.APIVersions.Has "example.com/v1"))
+  "parse" (list (fromYaml "a: {b: [1, 2]}") (fromJson "{\"a\": 1.5}") (fromYamlArray "[1, yes]") (hasKey (fromYaml "a: [") "Error"))
+  "recursion" (list (include "gizmo.count" 3) (tpl "{{ .Values.replicas }}{{ .Values.nothing }}" .))
+  "durations" (list (eq (now | dateModify "x" | toString) "") (hasKey . "Values"))
+}}
+  {{- $results := list }}
+  {{- range $value }}{{ $results = append $results (toString .) }}{{ end }}
+  {{ $name }}: {{ toPrettyJson $results | quote }}
+{{- end }}

@@ -4,24 +4,35 @@ public import Lean.Data.Json
 
 @[expose] public section
 
+open Lean (Json JsonNumber toJson)
+
 namespace Togepi.Template
+
+inductive Constant
+  | nothing
+  | boolean (value : Bool)
+  | integer (value : Int)
+  | decimal (value : JsonNumber)
+  deriving Inhabited, Repr, BEq
 
 inductive Token
   | identifier (name : String)
   | field (name : String) (attached : Bool)
   | variable (name : String)
   | text (value : String)
-  | constant | dot | opening | closing | pipe | comma | declare | assign
+  | constant (value : Constant)
+  | dot | opening | closing | pipe | comma | declare | assign
   deriving BEq, Repr
 
 inductive Expression
   | dot
-  | constant
+  | constant (value : Constant)
   | text (value : String)
   | variable (name : String)
   | field (target : Expression) (name : String)
   | call (function : String) (arguments : List Expression)
   | invoke (target : Expression) (arguments : List Expression)
+  | group (value : Expression)
   deriving Inhabited, Repr
 
 inductive Block
@@ -29,15 +40,31 @@ inductive Block
   deriving BEq, Repr
 
 inductive Node
+  | text (value : String)
+  | documents (objects : List Json)
+  | leave (next : Bool)
   | output (value : Expression)
   | declare (name : String) (value : Expression)
   | assign (name : String) (value : Expression)
   | block (kind : Block) (names : List String) (subject : Expression) (body otherwise : List Node)
-  deriving Inhabited, Repr
+  deriving Inhabited
 
 structure Parsed where
   nodes : List Node := []
   definitions : List (String × List Node) := []
+
+def numeral (text : String) : Except String Constant := do
+  let (negative, digits) := if text.startsWith "-" then (true, (text.drop 1).toString)
+    else if text.startsWith "+" then (false, (text.drop 1).toString) else (false, text)
+  let signed (value : Nat) : Int := if negative then -value else value
+  if digits.startsWith "0x" then
+    let value := (digits.drop 2).toString.toList.foldl (init := 0) fun value c =>
+      value * 16 + (if c.isDigit then c.toNat - '0'.toNat else c.toLower.toNat - 'a'.toNat + 10)
+    return .integer (signed value)
+  if let some value := digits.toNat? then return .integer (signed value)
+  match Json.parse text with
+  | .ok (.num value) => return .decimal value
+  | _ => throw s!"bad number {text}"
 
 def isNameCharacter (c : Char) : Bool := c.isAlphanum || c == '_' || c.toNat > 127
 
@@ -56,7 +83,7 @@ termination_by _ rest => rest.length
 
 partial def tokens (attached : Bool) (read : List Token) : List Char → Except String (List Token × List Char)
   | '}' :: '}' :: rest => pure (read.reverse, rest)
-  | '-' :: '}' :: '}' :: rest => pure (read.reverse, rest)
+  | '-' :: '}' :: '}' :: rest => pure (read.reverse, rest.dropWhile Char.isWhitespace)
   | ':' :: '=' :: rest => tokens false (.declare :: read) rest
   | '=' :: rest => tokens false (.assign :: read) rest
   | '|' :: rest => tokens false (.pipe :: read) rest
@@ -69,7 +96,9 @@ partial def tokens (attached : Bool) (read : List Token) : List Char → Except 
   | '`' :: rest => do
     let (value, rest) ← quoted '`' [] rest
     tokens true (.text (String.ofList value) :: read) rest
-  | '\'' :: rest => do tokens true (.constant :: read) (← quoted '\'' [] rest).2
+  | '\'' :: rest => do
+    let (value, rest) ← quoted '\'' [] rest
+    tokens true (.constant (.integer ((unescaped value).headD ' ').toNat) :: read) rest
   | '$' :: rest =>
     let (name, rest) := rest.span isNameCharacter
     tokens true (.variable (String.ofList name) :: read) rest
@@ -79,8 +108,15 @@ partial def tokens (attached : Bool) (read : List Token) : List Char → Except 
     else tokens true (.field (String.ofList name) attached :: read) rest
   | c :: rest =>
     if c.isWhitespace then tokens false read rest
-    else if c.isDigit || c == '-' || c == '+' then
-      tokens true (.constant :: read) (rest.dropWhile fun c => isNameCharacter c || c == '.')
+    else if c.isDigit || c == '-' || c == '+' then do
+      let (digits, rest) := rest.span fun c => isNameCharacter c || c == '.'
+      let (digits, rest) := match digits.getLast?, rest with
+        | some 'e', sign :: rest => if sign == '-' || sign == '+' then
+            let (exponent, rest) := rest.span Char.isDigit
+            (digits ++ sign :: exponent, rest) else (digits, sign :: rest)
+        | _, rest => (digits, rest)
+      let value ← numeral (String.ofList (c :: digits))
+      tokens true (.constant value :: read) rest
     else if isNameCharacter c then
       let (name, rest) := (c :: rest).span isNameCharacter
       tokens true (.identifier (String.ofList name) :: read) rest
@@ -92,18 +128,22 @@ def afterComment : List Char → Except String (List Char)
   | _ :: rest => afterComment rest
   | [] => throw "unterminated comment"
 
-partial def actions (read : List (List Token)) : List Char → Except String (List (List Token))
+abbrev Item := String ⊕ List Token
+
+partial def items (read : List Item) (text : List Char) : List Char → Except String (List Item)
   | '{' :: '{' :: rest => do
-    let rest := match rest with
-      | '-' :: c :: rest => if c.isWhitespace then rest.dropWhile Char.isWhitespace else '-' :: c :: rest
-      | rest => rest
+    let (text, rest) := match rest with
+      | '-' :: c :: rest => if c.isWhitespace then (text.dropWhile Char.isWhitespace, rest.dropWhile Char.isWhitespace)
+          else (text, '-' :: c :: rest)
+      | rest => (text, rest)
+    let read := if text.isEmpty then read else .inl (String.ofList text.reverse) :: read
     match rest with
-    | '/' :: '*' :: rest => actions read (← tokens false [] (← afterComment rest)).2
+    | '/' :: '*' :: rest => items read [] (← tokens false [] (← afterComment rest)).2
     | _ =>
       let (action, rest) ← tokens false [] rest
-      actions (action :: read) rest
-  | _ :: rest => actions read rest
-  | [] => pure read.reverse
+      items (.inr action :: read) [] rest
+  | c :: rest => items read (c :: text) rest
+  | [] => pure (if text.isEmpty then read else .inl (String.ofList text.reverse) :: read).reverse
 
 def Expression.piped (value : Expression) : Expression → Expression
   | .call function arguments => .call function (arguments ++ [value])
@@ -121,12 +161,15 @@ partial def operand : List Token → Except String (Option Expression × List To
   | .field name _ :: rest => found (.field .dot name) rest
   | .variable name :: rest => found (.variable name) rest
   | .text value :: rest => found (.text value) rest
-  | .constant :: rest => found .constant rest
-  | .identifier name :: rest => found (if ["true", "false", "nil"].contains name then .constant else .call name []) rest
+  | .constant value :: rest => found (.constant value) rest
+  | .identifier "true" :: rest => found (.constant (.boolean true)) rest
+  | .identifier "false" :: rest => found (.constant (.boolean false)) rest
+  | .identifier "nil" :: rest => found (.constant .nothing) rest
+  | .identifier name :: rest => found (.call name []) rest
   | .opening :: rest => do
     let (value, rest) ← pipeline rest
     let .closing :: rest := rest | throw "expected )"
-    found value rest
+    found (.group value) rest
   | rest => pure (none, rest)
 where
   found (value : Expression) (rest : List Token) :=
@@ -167,7 +210,7 @@ def header : List Token → Except String (List String × Expression)
   | action => return ([], ← whole action)
 
 def included (name : String) (action : List Token) : Except String Node := do
-  let context ← if action.isEmpty then pure .constant else whole action
+  let context ← if action.isEmpty then pure (.constant .nothing) else whole action
   return .output (.call "include" [.text name, context])
 
 abbrev ParseM := StateT (List (String × List Node)) (Except String)
@@ -177,10 +220,13 @@ inductive Ending
 
 mutual
 
-partial def nodes (read : List Node) : List (List Token) → ParseM (List Node × Ending × List (List Token))
+partial def nodes (read : List Node) : List Item → ParseM (List Node × Ending × List Item)
   | [] => pure (read.reverse, .finished, [])
-  | action :: rest => match action with
-    | [] | [.identifier "break"] | [.identifier "continue"] => nodes read rest
+  | .inl text :: rest => nodes (.text text :: read) rest
+  | .inr action :: rest => match action with
+    | [] => nodes read rest
+    | [.identifier "break"] => nodes (.leave false :: read) rest
+    | [.identifier "continue"] => nodes (.leave true :: read) rest
     | [.identifier "end"] => pure (read.reverse, .ended, rest)
     | .identifier "else" :: action => pure (read.reverse, .otherwise action, rest)
     | .identifier "if" :: action => nested read .if action rest
@@ -199,11 +245,11 @@ partial def nodes (read : List Node) : List (List Token) → ParseM (List Node �
     | .variable name :: .assign :: action => do nodes (.assign name (← whole action) :: read) rest
     | action => do nodes (.output (← whole action) :: read) rest
 where
-  nested (read : List Node) (kind : Block) (action : List Token) (rest : List (List Token)) := do
+  nested (read : List Node) (kind : Block) (action : List Token) (rest : List Item) := do
     let (node, rest) ← block kind action rest
     nodes (node :: read) rest
 
-partial def block (kind : Block) (action : List Token) (rest : List (List Token)) : ParseM (Node × List (List Token)) := do
+partial def block (kind : Block) (action : List Token) (rest : List Item) : ParseM (Node × List Item) := do
   let (names, subject) ← header action
   let (body, ending, rest) ← nodes [] rest
   let (otherwise, rest) ← match ending with
@@ -217,15 +263,68 @@ partial def block (kind : Block) (action : List Token) (rest : List (List Token)
     | .finished => throw "a block has no end"
   return (.block kind names subject body otherwise, rest)
 where
-  chained (kind : Block) (action : List Token) (rest : List (List Token)) := do
+  chained (kind : Block) (action : List Token) (rest : List Item) := do
     let (node, rest) ← block kind action rest
     return ([node], rest)
 
 end
 
 def parse (source : String) : Except String Parsed := do
-  let ((body, ending, _), definitions) ← (nodes [] (← actions [] source.toList)).run []
+  let ((body, ending, _), definitions) ← (nodes [] (← items [] [] source.toList)).run []
   let .finished := ending | throw "unexpected end or else"
   return ⟨body, definitions⟩
+
+partial def Expression.toJson : Expression → Json
+  | .dot => .num 0
+  | .constant .nothing => .null
+  | .constant (.boolean value) => .bool value
+  | .constant (.integer value) => .arr #[.str "i", .num value]
+  | .constant (.decimal value) => .arr #[.str "d", .num value]
+  | .text value => .str value
+  | .variable name => .arr #[.str "$", .str name]
+  | .field target name => .arr #[.str ".", target.toJson, .str name]
+  | .call function arguments => .arr (#[.str "c", .str function] ++ (arguments.map toJson).toArray)
+  | .group value => .arr #[.str "g", value.toJson]
+  | .invoke target arguments => .arr (#[.str "m", target.toJson] ++ (arguments.map toJson).toArray)
+
+partial def Expression.ofJson : Json → Except String Expression
+  | .null => pure (.constant .nothing)
+  | .bool value => pure (.constant (.boolean value))
+  | .str value => pure (.text value)
+  | .arr items => match items.toList with
+    | [.str "i", .num value] => pure (.constant (.integer value.mantissa))
+    | [.str "d", .num value] => pure (.constant (.decimal value))
+    | [.str "$", .str name] => pure (.variable name)
+    | [.str ".", target, .str name] => return .field (← ofJson target) name
+    | [.str "g", value] => return .group (← ofJson value)
+    | .str "c" :: .str function :: arguments => return .call function (← arguments.mapM ofJson)
+    | .str "m" :: target :: arguments => return .invoke (← ofJson target) (← arguments.mapM ofJson)
+    | _ => throw "bad template data"
+  | _ => pure .dot
+
+partial def Node.toJson : Node → Json
+  | .text value => .str value
+  | .documents objects => .arr (#[.str "objects"] ++ objects.toArray)
+  | .leave next => .bool next
+  | .output value => .arr #[.str "output", value.toJson]
+  | .declare name value => .arr #[.str "declare", .str name, value.toJson]
+  | .assign name value => .arr #[.str "assign", .str name, value.toJson]
+  | .block kind names subject body otherwise => .arr #[.str (match kind with | .if => "if" | .with => "with" | .range => "range"),
+      Lean.toJson names, subject.toJson, .arr (body.map toJson).toArray, .arr (otherwise.map toJson).toArray]
+
+partial def Node.ofJson : Json → Except String Node
+  | .str value => pure (.text value)
+  | .bool next => pure (.leave next)
+  | .arr items => match items.toList with
+    | .str "objects" :: objects => pure (.documents objects)
+    | [.str "output", value] => return .output (← Expression.ofJson value)
+    | [.str "declare", .str name, value] => return .declare name (← Expression.ofJson value)
+    | [.str "assign", .str name, value] => return .assign name (← Expression.ofJson value)
+    | [.str kind, .arr names, subject, .arr body, .arr otherwise] => do
+      let kind := match kind with | "if" => Block.if | "with" => .with | _ => .range
+      return .block kind (names.toList.filterMap (·.getStr?.toOption)) (← Expression.ofJson subject)
+        (← body.toList.mapM ofJson) (← otherwise.toList.mapM ofJson)
+    | _ => throw "bad template data"
+  | _ => throw "bad template data"
 
 end Togepi.Template

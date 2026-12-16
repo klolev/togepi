@@ -2,6 +2,7 @@ module
 
 public import Togepi.Resolve
 public import Togepi.Values
+public import Togepi.Schema
 public import Togepi.History
 
 @[expose] public section
@@ -39,90 +40,28 @@ def cachedArtifact (cache : System.FilePath) (artifact : Artifact) : IO System.F
       throw <| .userError s!"{artifact.url} now has sha256 {downloaded.sha256}, but togepi.lock says {artifact.sha256}; run togepi update"
   return path
 
-def renderChart (release : String) (values : Json) (archive valuesFile : System.FilePath) : IO String := do
-  IO.FS.writeFile valuesFile (if values == .null then "{}" else values.compress)
-  run "helm" #["template", release, archive.toString, "--namespace", Codegen.releaseNamespace,
-    "--include-crds", "--skip-tests", "--values", valuesFile.toString]
+inductive Content
+  | pin
+  | chart (archive : System.FilePath) (package : Helm.Package)
+  | documents (text : String) (objects : List Json)
 
-def isCrd (object : Json) : Bool := (object.getObjValAs? String "kind").toOption == some "CustomResourceDefinition"
+def Content.crds : Content → List Json
+  | .pin => []
+  | .chart _ package => package.definedCrds
+  | .documents _ objects => objects.filter Helm.isCrd
 
-def kindOf (object : Json) : String := (object.getObjValAs? String "kind").toOption.getD ""
-
-def clusterScopedKinds : List String :=
-  [ "Namespace", "Node", "PersistentVolume", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition"
-  , "StorageClass", "CSIDriver", "CSINode", "VolumeAttachment", "PriorityClass", "RuntimeClass", "IngressClass"
-  , "MutatingWebhookConfiguration", "ValidatingWebhookConfiguration", "ValidatingAdmissionPolicy"
-  , "ValidatingAdmissionPolicyBinding", "APIService", "CertificateSigningRequest", "FlowSchema"
-  , "PriorityLevelConfiguration" ]
-
-def placeInRelease (objects : List Json) : List Json :=
-  let clusterKinds := clusterScopedKinds ++ (objects.filter isCrd).filterMap fun crd => do
-    let spec ← (crd.getObjVal? "spec").toOption
-    guard ((spec.getObjValAs? String "scope").toOption == some "Cluster")
-    (spec.getObjVal? "names" >>= (·.getObjValAs? String "kind")).toOption
-  objects.filterMap fun object =>
-    if kindOf object == "" then none else
-    let metadata := (object.getObjVal? "metadata").toOption.getD (Json.mkObj [])
-    if clusterKinds.contains (kindOf object) || (metadata.getObjVal? "namespace").isOk then some object
-    else some (object.setObjVal! "metadata" (metadata.setObjVal! "namespace" Codegen.releaseNamespace))
-
-structure Rendered where
-  text : String
-  objects : List Json
-  chart : Bool
-  lookup : Option (String × String × Json)
-
-partial def randomFields (first second : Json) (path : String := "") : List String :=
-  if first == second then [] else
-  let inside (name : String) := if path.isEmpty then name else s!"{path}.{name}"
-  match first, second with
-  | .obj left, .obj right => left.toList.flatMap fun (key, value) => randomFields value ((right.get? key).getD .null) (inside key)
-  | .arr left, .arr right =>
-    if left.size != right.size then [path] else
-    (left.toList.zip right.toList).zipIdx.flatMap fun ((value, other), index) => randomFields value other (inside (toString index))
-  | _, _ => [path]
-
-partial def masked (first second : Json) : Json :=
-  if first == second then first else
-  match first, second with
-  | .obj left, .obj right => Json.mkObj (left.toList.map fun (key, value) => (key, masked value ((right.get? key).getD .null)))
-  | .arr left, .arr right =>
-    if left.size != right.size then .str generatedValue else .arr (left.zipWith masked right)
-  | .str left, .str right =>
-    let (left, right) := (left.splitOn "\n", right.splitOn "\n")
-    if left.length != right.length then .str generatedValue else
-    .str ("\n".intercalate (List.zipWith (fun line other => if line == other then line else generatedValue) left right))
-  | _, _ => .str generatedValue
-
-def identity (object : Json) : Option GVK × Option String × Option String :=
-  let metadata := object.getObjValD "metadata"
-  (Codegen.gvk object, Codegen.str? metadata "name", Codegen.str? metadata "namespace")
-
-def maskRandom (name : String) (lookup : Bool) (objects again : List Json) : Except String (List Json) :=
-  objects.mapM fun object => do
-    let some other := again.find? (identity · == identity object) | return object
-    if object == other then return object
-    if lookup then return masked object other
-    throw s!"{name}: {kindOf object} {(identity object).2.1.getD ""} gets new random values on every render ({", ".intercalate (randomFields object other)}), so every togepi generate would replace them on the cluster; if the chart uses Helm's lookup to reuse them, set lookup := true on its release"
-
-def render (cache : System.FilePath) (name : String) (d : Dependency) (locked : LockEntry) : IO Rendered := do
+def contentOf (cache : System.FilePath) (name : String) (d : Dependency) (locked : LockEntry) : IO Content := do
   let paths ← locked.artifacts.mapM (cachedArtifact cache)
-  let .helm _ _ release := d.source | do
+  if paths.isEmpty then return .pin
+  let .helm .. := d.source | do
     let text := "\n---\n".intercalate (← paths.mapM IO.FS.readFile)
-    return ⟨text, ← IO.ofExcept (Yaml.parse text), false, none⟩
-  let once := do
-    let texts ← paths.mapM (renderChart (release.name.getD name) release.values · (cache / "values.json"))
-    let text := "\n---\n".intercalate texts
-    return (text, placeInRelease (← IO.ofExcept (Yaml.parse text)))
-  let (text, objects) ← once
-  let objects ← IO.ofExcept ((maskRandom name release.lookup objects (← once).2).mapError IO.userError)
-  let lookup := match paths with
-    | [path] => if release.lookup then some (path.toString, release.name.getD name, release.values) else none
-    | _ => none
-  return ⟨text, objects, true, lookup⟩
+    return .documents text (← IO.ofExcept (Yaml.parse text))
+  let [path] := paths | throw <| .userError s!"{name}: togepi.lock should have one file for a chart; run togepi update"
+  let some package ← chartPackage path cache | throw <| .userError s!"{name}: {path} isn't a chart"
+  return .chart path package
 
 def definitionsOf (objects : List Json) : History.Definitions :=
-  (objects.filter isCrd).filterMap fun crd => do
+  (objects.filter Helm.isCrd).filterMap fun crd => do
     return (← ((crd.getObjValD "metadata").getObjValAs? String "name").toOption, crd)
 
 def historyDirectory (version : String) : String :=
@@ -135,8 +74,8 @@ def advanceHistory (dependencies : Dependencies) (previous current : List (Strin
     let some now := current.lookup name | return none
     let some before := previous.lookup name | return some (name, entries)
     if before.version == now.version || before.artifacts.isEmpty || now.artifacts.isEmpty then return some (name, entries)
-    let older := definitionsOf (← render cache name d before).objects
-    let newer := definitionsOf (← render cache name d now).objects
+    let older := definitionsOf (← contentOf cache name d before).crds
+    let newer := definitionsOf (← contentOf cache name d now).crds
     return some (name, ← IO.ofExcept ((History.advance before.version older entries now.version newer).mapError
       (IO.userError s!"{name}: can't rebuild its history: {·}")))
 
@@ -151,39 +90,38 @@ def pruneHistory (dependencies : Dependencies) (lock : List (String × LockEntry
     if keep.length == entries.length then kept := kept ++ [(name, entries)]; continue
     let some d := dependencies.entries.entries.lookup name | continue
     let some locked := lock.lookup name | continue
-    let current := definitionsOf (← render cache name d locked).objects
+    let current := definitionsOf (← contentOf cache name d locked).crds
     kept := kept ++ [(name, ← IO.ofExcept ((History.keep current entries (keep.map (·.version))).mapError
       (IO.userError s!"{name}: can't rebuild its history: {·}")))]
   return (kept, removed)
-
-def generateValues (lock : List (String × LockEntry)) (cache output : System.FilePath) : IO Unit := do
-  for (name, locked) in lock do
-    let [artifact] := locked.artifacts | continue
-    let some source ← valuesSource s!"Vendor.{Codegen.pascal name}" (← cachedArtifact cache artifact) cache | continue
-    IO.FS.createDirAll (output / Codegen.pascal name)
-    IO.FS.writeFile (output / Codegen.pascal name / "Values.lean") source
 
 def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (cache output : System.FilePath)
     (history : List (String × List History.Entry) := []) : IO (List String) := do
   if ← output.pathExists then IO.FS.removeDirAll output
   IO.FS.createDirAll output
-  generateValues lock cache output
-  let mut modules := #[]
-  for (name, d) in dependencies.entries.entries do
+  let contents ← dependencies.entries.entries.mapM fun (name, d) => do
     let some locked := lock.lookup name | throw <| .userError s!"{name} is not in togepi.lock; run togepi update"
+    return (name, d, locked, ← contentOf cache name d locked)
+  let mut modules := #[]
+  if contents.any fun (_, _, _, content) => content matches .chart .. then
+    if contents.any (Codegen.pascal ·.1 == "Schemas") then throw <| .userError "a dependency can't be named schemas next to a chart"
+    let definitions := Schemas.definitionsSource (contents.flatMap (·.2.2.2.crds))
+    IO.FS.writeFile (output / "Schemas.json") definitions
+    IO.FS.writeFile (output / "Schemas.lean") (Codegen.schemasModule (hash definitions))
+    modules := modules.push "Vendor.Schemas"
+  for (name, d, locked, content) in contents do
     let moduleName := s!"Vendor.{Codegen.pascal name}"
     if let .image repository := d.source then
       unless locked.image.any (·.repository == repository) do
         throw <| .userError s!"{name}: togepi.lock has no image for {repository}; run togepi update"
-    if locked.artifacts.isEmpty then
+    if content matches .pin then
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") (Codegen.pinModule moduleName locked.version locked.image)
       modules := modules.push moduleName
       continue
     let directory := output / Codegen.pascal name
-    let ⟨text, objects, chart, lookup⟩ ← render cache name d locked
     let mut report : Codegen.CelReport := {}
     let mut current : List (String × String × List (String × String)) := []
-    for crd in objects.filter isCrd do
+    for crd in content.crds do
       let generated ← IO.ofExcept ((Codegen.crdModule moduleName crd (versionName := some locked.version)).mapError
         (s!"{name}: {·}"))
       report := { checked := report.checked + generated.report.checked
@@ -194,7 +132,7 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
       modules := modules.push s!"{moduleName}.{generated.kind}"
       if let some (definition, _) := (definitionsOf [crd]).head? then
         current := (definition, s!"{moduleName}.{generated.kind}", generated.known) :: current
-    let retained ← IO.ofExcept ((History.versions (definitionsOf objects) ((history.lookup name).getD [])).mapError
+    let retained ← IO.ofExcept ((History.versions (definitionsOf content.crds) ((history.lookup name).getD [])).mapError
       (IO.userError s!"{name}: can't rebuild its history: {·}"))
     for (version, definitions) in retained do
       let folder := historyDirectory version
@@ -210,11 +148,17 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
     if report.checked + report.transitions + report.skipped.length > 0 then
       IO.println s!"{name}: {report.checked} CEL rules checked at compile time, {report.transitions} checked against the deployed object, {report.skipped.length} not checked"
       for skipped in report.skipped do IO.println s!"  {skipped}"
-    if chart then
-      let source ← IO.ofExcept ((Codegen.releaseModule moduleName objects lookup locked.version).mapError (s!"{name}: {·}"))
-      IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
+    match content with
+    | .pin => pure ()
+    | .chart archive package => do
+      let data := package.toJson.compress
+      IO.FS.createDirAll directory
+      IO.FS.writeFile (directory / "chart.json") data
+      IO.FS.writeFile (directory / "Values.lean") (← IO.ofExcept ((Codegen.valuesModule moduleName package).mapError (s!"{name}: {·}")))
+      IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") (Codegen.releaseModule moduleName name locked.version
+        archive.toString s!"{Codegen.pascal name}/chart.json" (hash data) (package.calls "lookup"))
       modules := modules.push moduleName |>.push s!"{moduleName}.Values"
-    else
+    | .documents text objects => do
       let source ← IO.ofExcept ((Codegen.bundleModule moduleName text objects d.substituteVars locked.version).mapError (s!"{name}: {·}"))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
       modules := modules.push moduleName

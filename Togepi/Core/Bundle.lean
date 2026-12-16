@@ -119,6 +119,7 @@ structure Chart where
   release : String
   values : Json
   releaseNamespace : Namespace
+  lookup : Bool
   deriving BEq
 
 structure AnyObject where
@@ -139,6 +140,7 @@ structure AnyObject where
   transitions : Json → List String := fun _ => []
   prune : Option (Json → Except String Json) := none
   origin : Option String := none
+  rendered : Bool := false
 
 def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|> o.id.readiness?
 
@@ -184,6 +186,28 @@ def Bundle.clusterProblems (clusters : List ClusterNode) (objects : List AnyObje
 def AnyObject.shape (o : AnyObject) : AnyObject :=
   { id := o.id, json := .null, exclusiveClaims := o.exclusiveClaims, declaredIn := o.declaredIn
     cluster := o.cluster, podSecurity := o.podSecurity, enforces := o.enforces, problems := o.problems }
+
+deriving instance Lean.ToExpr for GVK
+deriving instance Lean.ToExpr for ObjectId
+deriving instance Lean.ToExpr for Cluster
+deriving instance Lean.ToExpr for PodSecurity.Level
+
+structure Outline where
+  id : ObjectId
+  exclusiveClaims : List ObjectId
+  declaredIn : Option Namespace
+  cluster : Option Cluster
+  podSecurity : List (PodSecurity.Level × String)
+  enforces : Option PodSecurity.Level
+  problems : List String
+  deriving DecidableEq, Lean.ToExpr
+
+def AnyObject.outline (o : AnyObject) : Outline :=
+  ⟨o.id, o.exclusiveClaims, o.declaredIn, o.cluster, o.podSecurity, o.enforces, o.problems⟩
+
+def Outline.object (outline : Outline) : AnyObject :=
+  { id := outline.id, json := .null, exclusiveClaims := outline.exclusiveClaims, declaredIn := outline.declaredIn
+    cluster := outline.cluster, podSecurity := outline.podSecurity, enforces := outline.enforces, problems := outline.problems }
 
 def Bundle.podSecurityViolations (objects : List AnyObject) : List String :=
   objects.flatMap fun o => match o.id.ns with
@@ -236,6 +260,15 @@ def Bundle.problems (clusters : List ClusterNode) (objects : List AnyObject) : L
     ++ Bundle.clusterProblems clusters objects
     ++ Bundle.podSecurityViolations objects
     ++ objects.flatMap (·.problems)
+
+structure RenderedOutlines where
+  outlines : Lean.Expr
+  problems : List String
+
+def Bundle.renderedOutlines (clusters : List ClusterNode) (objects : List AnyObject) : Option RenderedOutlines :=
+  if !objects.any (·.rendered) then none else
+    let outlines := objects.map AnyObject.outline
+    some ⟨Lean.toExpr outlines, Bundle.problems clusters (outlines.map Outline.object)⟩
 
 open Lean Elab Tactic Meta
 
@@ -293,6 +326,19 @@ theorem Manifest.Valid.static (valid : Bundle.Valid clusters objects) : Manifest
   intro lookup fuel
   cases fuel <;> simpa [Deferred.resolveAll] using valid
 
+theorem Manifest.Valid.ofOutlines {outlines : List Outline} (same : objects.map AnyObject.outline = outlines)
+    (valid : Manifest.Valid clusters (outlines.map Outline.object) deferred) : Manifest.Valid clusters objects deferred := by
+  have shapes : objects.map AnyObject.shape = (outlines.map Outline.object).map AnyObject.shape := by
+    rw [← same, List.map_map, List.map_map]; rfl
+  intro lookup fuel
+  simpa [Bundle.Valid, shapes] using valid lookup fuel
+
+private meta unsafe def evalOutlinesUnsafe (e : Expr) : MetaM (Option RenderedOutlines) :=
+  evalExpr (Option RenderedOutlines) (mkApp (.const ``Option [0]) (.const ``RenderedOutlines [])) e
+
+@[implemented_by evalOutlinesUnsafe]
+private meta opaque evalOutlines (e : Expr) : MetaM (Option RenderedOutlines)
+
 private meta unsafe def evalStringsUnsafe (e : Expr) : MetaM (List String) :=
   evalExpr (List String) (mkApp (.const ``List [0]) (.const ``String [])) e
 
@@ -328,7 +374,9 @@ meta partial def closedShape (unknowns : Array (Expr × Expr)) (e : Expr) : Meta
   if (mentions reduced).isEmpty then return reduced
   let stuck {α : Type} : MetaM α := do
     let sources ← (mentions reduced).toList.mapM (describeRead ·.2)
-    throwError "an object's id, namespace or cluster depends on what is read from {", ".intercalate sources.eraseDups}"
+    let subject := if (reduced.find? (·.isConstOf `Togepi.Helm.Packaged.objects)).isSome then "a chart's values depend"
+      else "an object's id, namespace or cluster depends"
+    throwError "{subject} on what is read from {", ".intercalate sources.eraseDups}"
   let .const name _ := reduced.getAppFn | stuck
   unless (← getEnv).isConstructor name do stuck (α := Unit)
   return mkAppN reduced.getAppFn (← reduced.getAppArgs.mapM (closedShape unknowns))
@@ -382,13 +430,15 @@ structure Proving where
 meta def Proving.goal (proving : Proving) (objects : Expr) : MetaM Expr := do
   return mkApp2 (.const ``Bundle.Valid []) proving.clusters (← mkAppM ``HAppend.hAppend #[proving.static, objects])
 
+meta def refuse (problems : List String) (when : String := "") : MetaM Unit :=
+  unless problems.isEmpty do throwError "invalid bundle{when}:\n{String.intercalate "\n" problems}"
+
 meta def Proving.finish (proving : Proving) (unknowns : Array (Expr × Expr)) (objects : Expr) (top : Bool) : MetaM Expr := do
   let shapes ← closedShape unknowns (← mkAppM ``List.map #[.const ``AnyObject.shape [], objects])
   if proving.lint then
     let all ← mkAppM ``List.append #[← mkAppM ``List.map #[.const ``AnyObject.shape [], proving.static], shapes]
     let problems ← evalProblems (mkApp2 (.const ``Bundle.problems []) proving.clusters all)
-    unless problems.isEmpty do
-      throwError "invalid bundle{if top then "" else " once its reads resolve"}:\n{String.intercalate "\n" problems}"
+    refuse problems (if top then "" else " once its reads resolve")
   let all ← mkAppM ``HAppend.hAppend #[proving.static, objects]
   mkDecideProof (mkApp2 (.const ``Bundle.Consistent []) proving.clusters (← mkAppM ``List.map #[.const ``AnyObject.shape [], all]))
 
@@ -427,21 +477,35 @@ meta partial def Proving.level (proving : Proving) (lookup : Expr) (unknowns : A
       proving.level lookup unknowns (← reduceSteps objects) false)
   return mkAppN (.const ``Nat.casesOn [0]) #[motive, fuel, exhausted, next]
 
+meta def provenValid (clusters static deferred : Expr) (lint : Bool) : MetaM Expr := do
+  let proving : Proving := ⟨clusters, static, lint⟩
+  if (← listElements deferred).isEmpty then mkAppM ``Manifest.Valid.static #[← proving.finish #[] objectsNil true] else
+  let lookupType ← mkArrow (.const ``LiveObject []) (mkApp (.const ``Option [0]) (.const ``Lean.Json []))
+  withLocalDeclD `lookup lookupType fun lookup => withLocalDeclD `fuel (.const ``Nat []) fun fuel => do
+    let objects := mkApp3 (.const ``Deferred.resolveAll []) lookup fuel deferred
+    mkLambdaFVars #[lookup, fuel] (← proving.level lookup #[] objects true)
+
 elab "valid_manifest" : tactic => do
   let target ← instantiateMVars (← getMainTarget)
   if target.hasSyntheticSorry then return ← admitGoal (← getMainGoal)
   let clusters := target.appFn!.appFn!.appArg!
   let static := target.appFn!.appArg!
   let deferred := target.appArg!
-  let lint := !(clusters.hasFVar || clusters.hasMVar || static.hasFVar || static.hasMVar || deferred.hasFVar || deferred.hasMVar)
-  let proving : Proving := ⟨clusters, static, lint⟩
-  let proof ← if (← listElements deferred).isEmpty then
-      mkAppM ``Manifest.Valid.static #[← proving.finish #[] objectsNil true]
-    else
-      let lookupType ← mkArrow (.const ``LiveObject []) (mkApp (.const ``Option [0]) (.const ``Lean.Json []))
-      withLocalDeclD `lookup lookupType fun lookup => withLocalDeclD `fuel (.const ``Nat []) fun fuel => do
-        let objects := mkApp3 (.const ``Deferred.resolveAll []) lookup fuel deferred
-        mkLambdaFVars #[lookup, fuel] (← proving.level lookup #[] objects true)
+  let known (e : Expr) := !(e.hasFVar || e.hasMVar)
+  let lint := known clusters && known static && known deferred
+  let outlines ← if known static && known clusters then
+      evalOutlines (mkApp2 (.const ``Bundle.renderedOutlines []) clusters static)
+    else pure none
+  let proof ← match outlines with
+    | none => provenValid clusters static deferred lint
+    | some ⟨outlines, problems⟩ => do
+      refuse problems
+      let same ← mkFreshExprMVar (← mkEq (← mkAppM ``List.map #[.const ``AnyObject.outline [], static]) outlines)
+      setGoals (same.mvarId! :: (← getGoals))
+      let objects ← mkAppM ``List.map #[.const ``Outline.object [], outlines]
+      let valid ← provenValid clusters objects deferred (lint && !(← listElements deferred).isEmpty)
+      evalTactic (← `(tactic| native_decide))
+      mkAppM ``Manifest.Valid.ofOutlines #[same, valid]
   (← getMainGoal).assign proof
   replaceMainGoal []
 

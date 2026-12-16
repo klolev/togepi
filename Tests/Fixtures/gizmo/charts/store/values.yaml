@@ -1,0 +1,5 @@
+size: 1
+class: slow
+global:
+  region: west
+  zone: a

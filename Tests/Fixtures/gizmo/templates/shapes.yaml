@@ -1,0 +1,48 @@
+---
+# only a comment
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shapes
+  namespace: elsewhere
+data:
+  yaml: |
+    {{- toYaml .Values | nindent 4 }}
+  json: {{ toJson .Values | quote }}
+  raw: {{ toRawJson (dict "html" "<a&b>") | quote }}
+  block: {{ .Values.block | quote }}
+  folded: >-
+    one
+    two
+
+    three
+  command: {{ .Values.command | join "|" | quote }}
+  checksum: {{ include (print $.Template.BasePath "/functions.yaml") . | len | quote }}
+{{- if .Values.extra }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: extra}
+data:
+{{- range $key, $value := .Values.extra }}
+{{- if eq $key "stop" }}{{ break }}{{ end }}
+{{- if eq $key "skip" }}{{ continue }}{{ end }}
+  {{ $key }}: {{ $value | quote }}
+{{- else }}
+  none: "true"
+{{- end }}
+{{- end }}
+---# a comment stuck to the separator
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: static
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: check
+  annotations:
+    helm.sh/hook: test
+spec: {}

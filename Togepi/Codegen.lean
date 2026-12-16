@@ -634,21 +634,6 @@ def objectEntry (object : Json) (index : Nat) (substitute : Bool) : Except Strin
     | none => "none"
   return s!"    \{ id := ⟨⟨{literal group}, {literal version}, {literal kind}⟩, {interpolated name substitute}, {ns}⟩, json := documents.getD {index} .null }"
 
-def releaseNamespace : String := "togepi-release-namespace"
-
-def placed (text : String) : String :=
-  match text.splitOn releaseNamespace with
-  | [plain] => literal plain
-  | ["", ""] => "ns"
-  | parts => "(" ++ " ++ ns ++ ".intercalate (parts.map literal) ++ ")"
-
-def releaseEntry (lookup : Bool) (object : Json) (index : Nat) : Except String String := do
-  let some ⟨group, version, kind⟩ := gvk object | throw "object without apiVersion or kind"
-  let metadata := (obj? object "metadata").getD .null
-  let some name := str? metadata "name" | throw s!"{kind} without metadata.name"
-  let ns := ((str? metadata "namespace").map (s!"some {placed ·}")).getD "none"
-  return s!"    \{ id := ⟨⟨{literal group}, {literal version}, {literal kind}⟩, {placed name}, {ns}⟩, json := documents.getD {index} .null{if lookup then ", chart := some (chart ns)" else ""} }"
-
 def versionDefinition : Option String → String
   | some version => s!"def version : String := {literal version}\n\n"
   | none => ""
@@ -658,15 +643,15 @@ def pinModule (moduleName version : String) (image : Option Image) : String :=
     s!"def image : Image := ⟨{literal image.repository}, {literal image.tag}, {literal image.digest}⟩\n\n").getD ""
   s!"import Togepi\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}{image}end {moduleName}\n"
 
-def releaseModule (moduleName : String) (objects : List Json) (lookup : Option (String × String × Json))
-    (version : Option String := none) : Except String String := do
-  let entries ← objects.zipIdx.mapM fun (object, index) => releaseEntry lookup.isSome object index
-  let chart := match lookup with
-    | some (archive, release, values) =>
-      s!"def chart (ns : Namespace) : Chart :=\n  \{ archive := {literal archive}, release := {literal release}, releaseNamespace := ns\n    values := (Json.parse {literal values.compress}).toOption.getD .null }\n\n"
-    | none => ""
-  let json := (Json.arr objects.toArray).compress
-  return s!"import Togepi\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition version}def source : String := {literal json}\n\ndef placed (ns : Namespace) (text : String) : String := text.replace {literal releaseNamespace} ns\n\n{chart}def bundle (ns : Namespace) : Bundle :=\n  let documents := match Json.parse (placed ns source) with\n    | .ok (.arr documents) => documents.toList\n    | _ => []\n  ⟨[\n{",\n".intercalate entries}]⟩\n\ndef release : Namespaced Unit := fun ns => Builder.emit (bundle ns).objects\n\nend {moduleName}\n"
+def releaseModule (moduleName name version archive data : String) (digest : UInt64) (lookup : Bool) : String :=
+  s!"import Togepi.Helm\nimport {moduleName}.Values\nimport Vendor.Schemas\nopen Lean (toJson)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}" ++
+  s!"def chart : Helm.Packaged where\n  archive := {literal archive}\n  package := Helm.Package.load (include_str {literal data}) -- {digest}\n" ++
+  s!"  schemas := Vendor.schemas\n  lookup := {lookup}\n\n" ++
+  s!"def release (values : Values := \{}) (name : String := {literal name}) (capabilities : Helm.Capabilities := \{}) : Namespaced Unit :=\n" ++
+  s!"  chart.release (toJson values) name capabilities\n\nend {moduleName}\n"
+
+def schemasModule (digest : UInt64) : String :=
+  s!"import Togepi.Schema\nopen Togepi\n\nnamespace Vendor\n\ndef schemas : Schemas := .load (include_str \"Schemas.json\") -- {digest}\n\nend Vendor\n"
 
 def bundleModule (moduleName : String) (text : String) (objects : List Json) (substitute : Bool)
     (version : Option String := none) : Except String String := do
