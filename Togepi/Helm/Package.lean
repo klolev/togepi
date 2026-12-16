@@ -172,8 +172,8 @@ def isTest (object : Json) : Bool :=
   | some (.str hook) => (hook.splitOn ",").any fun event => event.trimAscii.toString.startsWith "test"
   | _ => false
 
-def render (package : Package) (values : Json) (release : String) (ns : String) (capabilities : Capabilities := {}) :
-    Except String (List Json) := do
+def render (package : Package) (values : Json) (release : String) (ns : String) (capabilities : Capabilities := {})
+    (answers : Option (Array Json) := none) : Except Stop (List Json) := do
   let supported := (Codegen.str? package.metadata "KubeVersion").getD ""
   if !supported.isEmpty then unless ← satisfies supported capabilities.version do
     throw s!"{package.name} requires Kubernetes {supported}, not {capabilities.version}"
@@ -182,7 +182,7 @@ def render (package : Package) (values : Json) (release : String) (ns : String) 
   let environment : Environment :=
     { definitions := definitions.foldl (fun known (_, name, body) =>
         if known.contains name && body.all (fun | .text text => text.trimAscii.isEmpty | _ => false) then known else known.insert name body) {}
-      apiVersions := capabilities.apiVersions }
+      apiVersions := capabilities.apiVersions, answers }
   let renderAll : RenderM (List Json) := do
     let parts := (withoutV capabilities.version).splitOn "."
     let shared := [
@@ -216,7 +216,7 @@ def render (package : Package) (values : Json) (release : String) (ns : String) 
   return (crdsIn package ++ objects).filter (!isTest ·)
 where
   located {α : Type} (path : String) (action : RenderM α) : RenderM α := fun environment state =>
-    (action environment state).mapError (s!"{path}: {·}")
+    (action environment state).mapError (·.within (s!"{path}: {·}"))
 
 partial def separated (last : Bool) (fresh : Bool) : List Node → List Node × Bool
   | [] => ([], fresh)

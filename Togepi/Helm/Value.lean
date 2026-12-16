@@ -4,6 +4,7 @@ public import Lean.Data.Json
 public import Std.Data.TreeMap
 public import Togepi.Template
 public import Togepi.Core.Object
+public import Togepi.Core.Question
 
 @[expose] public section
 
@@ -28,6 +29,7 @@ abbrev Fields := Std.TreeMap String Value
 structure Environment where
   definitions : Std.HashMap String (List Template.Node)
   apiVersions : List String := []
+  answers : Option (Array Json) := none
 
 structure State where
   heap : Array Fields := #[]
@@ -35,8 +37,15 @@ structure State where
   output : String := ""
   objects : Array Json := #[]
   depth : Nat := 0
+  asked : Nat := 0
 
-abbrev RenderM := ReaderT Environment (StateT State (Except String))
+abbrev RenderM := ReaderT Environment (StateT State (Except Stop))
+
+def ask (question : Question) : RenderM Json := do
+  let asked ← modifyGet fun s => (s.asked, { s with asked := s.asked + 1 })
+  match ((← read).answers.getD #[])[asked]? with
+  | some answer => return answer
+  | none => throwThe Stop (.asks question)
 
 def allocate (fields : Fields) : RenderM Value :=
   modifyGet fun s => (.map s.heap.size, { s with heap := s.heap.push fields })

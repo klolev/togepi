@@ -25,7 +25,6 @@ metadata:
   name: {{ .Release.Namespace }}-{{ .Release.Name }}"#
 
 def chart : Helm.Packaged where
-  archive := "gizmo.tgz"
   package := return { name := "gizmo", metadata := json% { "Name": "gizmo" }, values := json% { "name": "web", "replicas": 1 }
                       templates := [("templates/all.yaml", (← Template.parse source).nodes)] }
   schemas := .load "[]"

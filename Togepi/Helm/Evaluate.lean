@@ -3,6 +3,7 @@ module
 public import Togepi.Helm.Text
 public import Togepi.Helm.Yaml
 public import Togepi.Helm.ReadYaml
+public import Togepi.Helm.Generated
 
 @[expose] public section
 
@@ -11,39 +12,6 @@ open Lean (Json JsonNumber)
 namespace Togepi.Helm
 
 open Template (Expression Node)
-
-def normalized (value : JsonNumber) : JsonNumber :=
-  let (digits, point) := digitsOf value
-  let mantissa : Int := digits.toNat!
-  let signed := if value.mantissa < 0 then -mantissa else mantissa
-  let exponent := (digits.length : Int) - point
-  if exponent ≥ 0 then ⟨signed, exponent.toNat⟩ else ⟨signed * 10 ^ (-exponent).toNat, 0⟩
-
-def scaled (value : JsonNumber) (exponent : Nat) : Int := value.mantissa * 10 ^ (exponent - value.exponent)
-
-def lessThan (first second : JsonNumber) : Bool :=
-  let exponent := max first.exponent second.exponent
-  scaled first exponent < scaled second exponent
-
-def number? (text : String) : Option JsonNumber :=
-  match Togepi.Yaml.float? text with
-  | some (.num value) => some value
-  | _ => none
-
-def toInteger : Value → Int
-  | .integer value => value
-  | .float value => truncated value
-  | .bool value => if value then 1 else 0
-  | .text text => ((Togepi.Yaml.integer? text) <|> ((number? text).filter fun value =>
-      scaled value value.exponent % (10 ^ value.exponent : Nat) == 0).map truncated).getD 0
-  | _ => 0
-
-def toNumber : Value → JsonNumber
-  | .integer value => value
-  | .float value => value
-  | .bool value => if value then 1 else 0
-  | .text text => (number? text).getD 0
-  | _ => 0
 
 def divided (first second : JsonNumber) : Except String JsonNumber :=
   if second.mantissa == 0 then throw "division by 0" else
@@ -87,29 +55,11 @@ def captured (action : RenderM Unit) : RenderM String := do
   action
   modifyGet fun s => (s.output, { s with output := before })
 
-def itemsOf : Value → RenderM (Array Value)
-  | .list items => pure items
-  | .null => pure #[]
-  | .apis => return ((← read).apiVersions.map .text).toArray
-  | value => throw s!"expected a list, not a {value.type}"
-
-def asText : Value → RenderM String
-  | .text text => pure text
-  | value => throw s!"expected a string, not a {value.type}"
-
-def strings (value : Value) : RenderM (List String) := do
-  match value with
-  | .list items => (items.toList.filter (!· matches .null)).mapM printed
-  | .null => return []
-  | value => return [← printed value]
-
 def dictionary (value : Value) : RenderM Nat := do
   match value with
   | .map reference => return reference
   | .null => modifyGet fun s => (s.heap.size, { s with heap := s.heap.push {} })
   | value => throw s!"expected a map, not a {value.type}"
-
-def object (entries : List (String × Value)) : RenderM Value := allocate (.ofList entries)
 
 def emptyValue : Value → RenderM Bool
   | .map reference => return (← fieldsOf reference).isEmpty
@@ -158,39 +108,7 @@ def less (first second : Value) : RenderM Bool := do
   | .text a, .text b => return a < b
   | first, second => throw s!"incompatible types for comparison: {first.type} and {second.type}"
 
-def placeholder : Value := .text generatedValue
-
 def binaryMark : String := "binary:" ++ (Char.ofNat 0).toString
-
-def generators : List String :=
-  ["randAlphaNum", "randAlpha", "randNumeric", "randAscii", "randBytes", "randInt", "uuidv4", "genPrivateKey", "htpasswd", "bcrypt",
-   "derivePassword", "encryptAES", "now", "date", "dateInZone", "date_in_zone",
-   "htmlDate", "ago", "unixEpoch", "shuffle"]
-
-def certificates : List String :=
-  ["genCA", "genCAWithKey", "genSelfSignedCert", "genSelfSignedCertWithKey", "genSignedCert", "genSignedCertWithKey", "buildCustomCert"]
-
-def transforming : List String :=
-  ["b64enc", "b64dec", "sha256sum", "sha1sum", "sha512sum", "adler32sum", "trunc", "substr", "upper", "lower", "title", "nospace",
-   "replace", "trimSuffix", "trimPrefix", "trimAll"]
-
-def duration? (text : String) : Option Nat :=
-  let unsigned := match text.toList with
-    | '-' :: rest | '+' :: rest => rest
-    | rest => rest
-  if unsigned == ['0'] then some 0 else if unsigned.isEmpty then none else go unsigned unsigned.length 0
-where
-  go (text : List Char) (fuel total : Nat) : Option Nat :=
-    match fuel, text with
-    | _, [] => some total
-    | 0, _ => none
-    | fuel + 1, text =>
-      let amount := text.takeWhile fun c => c.isDigit || c == '.'
-      let rest := text.drop amount.length
-      let unit := String.ofList (rest.takeWhile fun c => !c.isDigit && c != '.')
-      let digits := amount.filter (· != '.')
-      if digits.isEmpty || amount.length > digits.length + 1 || !["ns", "us", "µs", "μs", "ms", "s", "m", "h"].contains unit then none
-      else go (rest.drop unit.length) fuel (total + (String.ofList digits).toNat!)
 
 def slice (items : Array Value) (start stop : Int) : Array Value := items.extract start.toNat stop.toNat
 
@@ -474,7 +392,6 @@ def generalFunction : String → List Value → RenderM (Option Value)
     | "typeIs", [.text type, value] => truth (type == value.type)
     | "typeIsLike", [.text type, value] => truth (type == value.type || type == "*" ++ value.type)
     | "deepEqual", [first, second] => truth (← equal first second)
-    | "lookup", _ => return some (← object [])
     | "getHostByName", _ => return some (.text "")
     | _, _ => return none
 where
@@ -489,20 +406,10 @@ where
       return items[position.toNat]!
 
 def builtin (name : String) (arguments : List Value) : RenderM Value := fun environment state =>
-  (compute environment state).mapError fun message => if ["fail", "required"].contains name then message else s!"{name}: {message}"
+  (compute environment state).mapError (·.within fun message => if ["fail", "required"].contains name then message else s!"{name}: {message}")
 where
-  generated (value : Value) : Bool := match value with
-    | .text text => text.contains generatedValue
-    | _ => false
   compute : RenderM Value := do
-    if generators.contains name then return placeholder
-    if certificates.contains name then return ← object [("Cert", placeholder), ("Key", placeholder)]
-    if let (true, [change, date]) := (["dateModify", "date_modify", "mustDateModify"].contains name, arguments) then
-      match duration? (← asText change) with
-      | some 0 => return date
-      | some _ => return .text s!"{← printed date}{← printed change}"
-      | none => if name == "mustDateModify" then throw s!"invalid duration {← printed change}" else return date
-    if transforming.contains name && arguments.any generated then return placeholder
+    if let some value ← generatedFunction name arguments then return value
     if let some value ← generalFunction name arguments then return value
     if let some value ← textFunction name arguments then return value
     if let some value ← numberFunction name arguments then return value

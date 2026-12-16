@@ -643,9 +643,9 @@ def pinModule (moduleName version : String) (image : Option Image) : String :=
     s!"def image : Image := ⟨{literal image.repository}, {literal image.tag}, {literal image.digest}⟩\n\n").getD ""
   s!"import Togepi\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}{image}end {moduleName}\n"
 
-def releaseModule (moduleName name version archive data : String) (digest : UInt64) (lookup : Bool) : String :=
+def releaseModule (moduleName name version data : String) (digest : UInt64) (lookup : Bool) : String :=
   s!"import Togepi.Helm\nimport {moduleName}.Values\nimport Vendor.Schemas\nopen Lean (toJson)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}" ++
-  s!"def chart : Helm.Packaged where\n  archive := {literal archive}\n  package := Helm.Package.load (include_str {literal data}) -- {digest}\n" ++
+  s!"def chart : Helm.Packaged where\n  package := Helm.Package.load (include_str {literal data}) -- {digest}\n" ++
   s!"  schemas := Vendor.schemas\n  lookup := {lookup}\n\n" ++
   s!"def release (values : Values := \{}) (name : String := {literal name}) (capabilities : Helm.Capabilities := \{}) : Namespaced Unit :=\n" ++
   s!"  chart.release (toJson values) name capabilities\n\nend {moduleName}\n"

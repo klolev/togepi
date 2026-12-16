@@ -12,7 +12,6 @@ open Lean (Json)
 namespace Togepi.Helm
 
 structure Packaged where
-  archive : String
   package : Except String Package
   schemas : Schemas
   lookup : Bool
@@ -43,15 +42,19 @@ def refused (name message : String) : AnyObject :=
   { id := ⟨⟨"", "v1", "Chart"⟩, name, none⟩, json := .null, problems := [message], rendered := true }
 
 def Packaged.objects (chart : Packaged) (values : Json) (name : String) (capabilities : Capabilities) (ns : Namespace) : List AnyObject :=
-  match chart.package.bind (render · values name ns capabilities) with
-  | .error message => [refused name message]
+  let rendered (answers : Option (Array Json)) : Except Stop (List Json) := do
+    render (← chart.package) values name ns capabilities answers
+  match rendered none with
+  | .error stop => [refused name (toString stop)]
   | .ok objects => objects.map fun object =>
     let json := placed chart.schemas ns object
     match ObjectId.ofJson? json with
     | none => refused name s!"{name} renders an object without a name: {(json.compress.take 100)}"
     | some id =>
       { id, json, rendered := true
-        chart := if generated json then some { archive := chart.archive, release := name, values, releaseNamespace := ns, lookup := chart.lookup } else none
+        chart := if !generated json then none else some
+          { name := (chart.package.map (·.name)).toOption.getD "", release := name, values, releaseNamespace := ns, lookup := chart.lookup
+            render := rendered ∘ some }
         problems := if id.isCustomResourceDefinition then [] else ((chart.schemas.check json).getD []).map (s!"{id}: {·}") }
 
 def Packaged.release (chart : Packaged) (values : Json) (name : String) (capabilities : Capabilities) : Namespaced Unit :=

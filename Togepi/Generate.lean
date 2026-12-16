@@ -42,12 +42,12 @@ def cachedArtifact (cache : System.FilePath) (artifact : Artifact) : IO System.F
 
 inductive Content
   | pin
-  | chart (archive : System.FilePath) (package : Helm.Package)
+  | chart (package : Helm.Package)
   | documents (text : String) (objects : List Json)
 
 def Content.crds : Content → List Json
   | .pin => []
-  | .chart _ package => package.definedCrds
+  | .chart package => package.definedCrds
   | .documents _ objects => objects.filter Helm.isCrd
 
 def contentOf (cache : System.FilePath) (name : String) (d : Dependency) (locked : LockEntry) : IO Content := do
@@ -58,7 +58,7 @@ def contentOf (cache : System.FilePath) (name : String) (d : Dependency) (locked
     return .documents text (← IO.ofExcept (Yaml.parse text))
   let [path] := paths | throw <| .userError s!"{name}: togepi.lock should have one file for a chart; run togepi update"
   let some package ← chartPackage path cache | throw <| .userError s!"{name}: {path} isn't a chart"
-  return .chart path package
+  return .chart package
 
 def definitionsOf (objects : List Json) : History.Definitions :=
   (objects.filter Helm.isCrd).filterMap fun crd => do
@@ -150,13 +150,13 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
       for skipped in report.skipped do IO.println s!"  {skipped}"
     match content with
     | .pin => pure ()
-    | .chart archive package => do
+    | .chart package => do
       let data := package.toJson.compress
       IO.FS.createDirAll directory
       IO.FS.writeFile (directory / "chart.json") data
       IO.FS.writeFile (directory / "Values.lean") (← IO.ofExcept ((Codegen.valuesModule moduleName package).mapError (s!"{name}: {·}")))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") (Codegen.releaseModule moduleName name locked.version
-        archive.toString s!"{Codegen.pascal name}/chart.json" (hash data) (package.calls "lookup"))
+        s!"{Codegen.pascal name}/chart.json" (hash data) (package.calls "lookup"))
       modules := modules.push moduleName |>.push s!"{moduleName}.Values"
     | .documents text objects => do
       let source ← IO.ofExcept ((Codegen.bundleModule moduleName text objects d.substituteVars locked.version).mapError (s!"{name}: {·}"))

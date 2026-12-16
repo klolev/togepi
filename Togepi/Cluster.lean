@@ -4,7 +4,8 @@ public import Togepi.Core.Bundle
 public import Togepi.Admission
 public import Togepi.Core.YamlParse
 public import Togepi.Core.Base64
-public import Togepi.Helm.Package
+public import Togepi.Certificate
+public import Std.Time
 
 @[expose] public section
 
@@ -95,23 +96,8 @@ def plan (owner : String) (objects : List AnyObject) (live : List Json) : Plan :
       return o.id
     unhashed := objects.filter fun o => liveHash o == some none }
 
-structure Output where
-  exitCode : UInt32
-  stdout : String
-  stderr : String
-
 def Kubeconfig.args (cluster : Kubeconfig) : Array String :=
   (cluster.path.map (#["--kubeconfig", ·])).getD #[] ++ (cluster.context.map (#["--context", ·])).getD #[]
-
-def spawn (cmd : String) (args : Array String) (input : String := "") : IO Output := do
-  let child ← IO.Process.spawn { cmd, args, stdin := .piped, stdout := .piped, stderr := .piped }
-  let stdout ← IO.asTask child.stdout.readToEnd
-  let stderr ← IO.asTask child.stderr.readToEnd
-  let (stdin, child) ← child.takeStdin
-  stdin.putStr input
-  stdin.flush
-  let exitCode ← child.wait
-  return ⟨exitCode, ← IO.ofExcept stdout.get, ← IO.ofExcept stderr.get⟩
 
 def Kubeconfig.materialize (cluster : Kubeconfig) : IO Kubeconfig := do
   let some contents := cluster.contents | return cluster
@@ -273,34 +259,53 @@ structure Target where
   objects : List AnyObject
   plan : Plan
 
-def Kubeconfig.render (cluster : Kubeconfig) (chart : Chart) : IO (List Json) := do
-  unless ← System.FilePath.pathExists chart.archive do
-    throw <| .userError s!"{chart.archive} is missing: run togepi generate"
-  let args := #["install", chart.release, chart.archive, "--dry-run=server", "--take-ownership", "--output", "json",
-    "--namespace", chart.releaseNamespace, "--values", "-"] ++ (cluster.path.map (#["--kubeconfig", ·])).getD #[]
-    ++ (cluster.context.map (#["--kube-context", ·])).getD #[]
-  let output ← spawn "helm" args (if chart.values == .null then "{}" else chart.values.compress)
-  unless output.exitCode == 0 do
-    throw <| .userError s!"helm install --dry-run=server {chart.release} failed: {output.stderr.trimAsciiEnd}"
-  let release ← IO.ofExcept (Json.parse output.stdout)
-  let hooks := ((release.getObjValAs? (List Json) "hooks").toOption.getD []).filterMap
-    (·.getObjValAs? String "manifest" |>.toOption)
-  let manifests := ((release.getObjValAs? String "manifest").toOption.toList ++ hooks)
-  let documents ← IO.ofExcept (manifests.flatMap Helm.pieces |>.filter (!Helm.blank ·) |>.mapM Helm.readYaml)
-  return documents.filter (·.getObjVal? "kind" |>.isOk)
+def missing (output : Output) : Bool :=
+  ["(NotFound)", "no matches for kind", "doesn't have a resource type"].any fun reason => output.stderr.contains reason
+
+def Kubeconfig.find (cluster : Kubeconfig) (args : Array String) (input : String := "") : IO (Option Json) := do
+  let output ← (← cluster.materialize).kubectl (#["get", "--ignore-not-found", "--output", "json"] ++ args) input
+  unless output.exitCode == 0 || missing output do
+    throw <| .userError s!"reading {cluster} failed: {output.stderr.trimAsciiEnd}"
+  if output.exitCode != 0 || output.stdout.trimAscii.isEmpty then return none
+  return some (← IO.ofExcept (Json.parse output.stdout))
+
+def Kubeconfig.answer (cluster : Kubeconfig) : Question → IO Json
+  | .lookup apiVersion kind ns name => do
+    let resource := match apiVersion.splitOn "/" with
+      | [group, version] => s!"{kind}.{version}.{group}"
+      | _ => kind
+    let scope := if !ns.isEmpty then #["--namespace", ns] else if name.isEmpty then #["--all-namespaces"] else #[]
+    let found ← cluster.find (#[resource] ++ (if name.isEmpty then #[] else #[name]) ++ scope)
+    return found.getD (Json.mkObj [])
+  | .random bytes => return toJson ((← IO.getRandomBytes bytes.toUSize).foldl (fun number byte => number * 256 + byte.toNat) 0)
+  | .time => return toJson (← Std.Time.Timestamp.now).toSecondsSinceUnixEpoch.val
+  | .certificate request => do
+    let (certificate, key) ← request.issue
+    return Json.mkObj [("Cert", .str certificate), ("Key", .str key)]
+  | .privateKey algorithm => return .str (← generatePrivateKey algorithm)
+
+partial def Kubeconfig.render (cluster : Kubeconfig) (chart : Chart) (answers : Array Json := #[]) : IO (List Json) := do
+  match chart.render answers with
+  | .ok documents => return documents
+  | .error (.asks question) => cluster.render chart (answers.push (← cluster.answer question))
+  | .error (.failed message) => throw <| .userError s!"{chart.release} on {cluster}: {message}"
 
 def renderedAs (o : AnyObject) (document : Json) : Bool :=
-  let ns := (document.getObjValD "metadata" |>.getObjValAs? String "namespace").toOption
   ObjectId.ofJson? document |>.any fun id =>
-    id.gvk == o.id.gvk && id.name == o.id.name && (ns.isNone || ns == o.id.ns)
+    id.gvk == o.id.gvk && id.name == o.id.name && (id.ns.isNone || id.ns == o.id.ns)
+
+def only (found : Json) : Option Json :=
+  match found.getObjValAs? (List Json) "items" with
+  | .ok items => items.head?
+  | .error _ => some found
+
+def Kubeconfig.deployed (cluster : Kubeconfig) (id : ObjectId) : IO (Option Json) :=
+  return (← cluster.find #["-f", "-"] (Json.toYamlDocuments [id.stub])).bind only
 
 def Kubeconfig.fetch (cluster : Kubeconfig) (id : ObjectId) : IO (Option Json) := do
   let output ← (← cluster.materialize).kubectl #["get", "-f", "-", "--output", "json"] (Json.toYamlDocuments [id.stub])
   if output.exitCode != 0 then return none
-  let some object := (Json.parse output.stdout).toOption | return none
-  match object.getObjValAs? (List Json) "items" with
-  | .ok items => return items.head?
-  | .error _ => return some object
+  return (Json.parse output.stdout).toOption.bind only
 
 def fills (live : String) (pattern : List String) : Bool :=
   match pattern with
@@ -344,7 +349,7 @@ def Kubeconfig.lookup (cluster : Kubeconfig) (objects : List AnyObject) : IO (Li
     let members := objects.filter (·.chart == some chart)
     let fill (source : AnyObject → IO (Option Json)) : IO (List (ObjectId × Json)) := members.filterMapM fun o => do
       return (restored ((← source o).getD .null) o.json).map (o.id, ·)
-    let deployed (o : AnyObject) : IO (Option Json) := return (← cluster.fetch o.id).map readableSecret
+    let deployed (o : AnyObject) : IO (Option Json) := return (← cluster.deployed o.id).map readableSecret
     let running ← if chart.lookup then pure [] else fill deployed
     if running.length == members.length then filled := (chart, running) :: filled; continue
     let documents ← cluster.render chart
@@ -355,7 +360,7 @@ def Kubeconfig.lookup (cluster : Kubeconfig) (objects : List AnyObject) : IO (Li
   objects.mapM fun o => do
     let some chart := o.chart | return o
     let some json := (known.lookup chart).bind (·.lookup o.id)
-      | throw <| .userError s!"{o.id} has values its chart generates, but neither helm's render on {cluster} nor the cluster has them"
+      | throw <| .userError s!"{o.id} has values its chart generates, but neither a render on {cluster} nor the cluster has them"
     return { o with json }
 
 def connectionsFile : System.FilePath := "togepi.clusters.yaml"

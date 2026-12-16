@@ -1,6 +1,7 @@
 module
 
 public import Togepi.Core.Object
+public import Togepi.Core.Question
 public import Togepi.Core.Yaml
 public import Togepi.Admission
 public import Togepi.Core.PodSecurity
@@ -115,12 +116,16 @@ class Readable {N : Type} (α : N → Type) where
   ⟨[live], fun lookup => some (lookup live >>= Readable.decode (α := α))⟩
 
 structure Chart where
-  archive : String
+  name : String
   release : String
   values : Json
   releaseNamespace : Namespace
   lookup : Bool
-  deriving BEq
+  render : Array Json → Except Stop (List Json)
+
+instance : BEq Chart where
+  beq first second := first.name == second.name && first.release == second.release && first.values == second.values
+    && first.releaseNamespace == second.releaseNamespace
 
 structure AnyObject where
   id : ObjectId
