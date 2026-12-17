@@ -31,3 +31,4 @@ import Tests.Registry
 import Tests.PodSecurity
 import Tests.Migration
 import Tests.History
+import Tests.Value

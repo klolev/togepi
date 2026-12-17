@@ -21,6 +21,7 @@ instance [Keys L] : Workload (Deployment L ports) ports := ⟨(·.podSelector)�
 instance [Keys L] : PodSecurityChecks (Deployment L ports) := ⟨fun w => w.spec.security.violations⟩
 instance [Keys L] : ExclusiveClaims (Deployment L ports) where
   exclusiveClaims := fun {ns} d => PersistentVolumeClaim.ids ns d.spec.exclusiveClaims
+  uses := (Container.uses ·.spec.containers)
 
 instance [Keys L] : ToJson (Deployment L ports ns) where
   toJson d := Json.mkObj [("spec", Json.mkObj <| ("replicas", toJson d.replicas) :: d.fields)]

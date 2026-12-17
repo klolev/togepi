@@ -182,7 +182,7 @@ def staged : Manifest := .of ado
   cluster "us" ado
     namespaced "web" web
 
-#guard staged.ordered.map (fun o => (toString o.id, o.stage)) ==
+#guard staged.expected.map (fun o => (toString o.id, o.stage)) ==
   [ ("Namespace web", 0), ("ConfigMap web/web-config", 0), ("ClusterRole reader", 0)
   , ("Namespace web", 1), ("Deployment web/web", 1), ("Deployment web/web", 1) ]
 #guard staged.bundle.objects.map (·.readyCheck?) ==

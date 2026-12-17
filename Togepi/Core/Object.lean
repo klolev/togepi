@@ -24,6 +24,7 @@ structure Metadata (l a : Type) where
   labels : l := by exact {}
   annotations : a := by exact {}
   recreateOnChange : Bool := false
+  restartOnChange : Bool := true
 
 def Metadata.toJson [Keys l] [Keys a] (m : Metadata l a) (ns : Option Namespace) : Json :=
   compactObject

@@ -72,12 +72,12 @@ structure DerivedBoth where
 #guard (Lean.toJson ({ a := "x" } : DerivedBoth)).compress == "{\"a\":\"x\"}"
 
 /--
-error: field b of Tests.Keys.MixedKeys must be a String or Option String, but has type Nat
+error: field b of Tests.Keys.MixedKeys can't be stored as text: List Nat has no Field instance
 -/
 #guard_msgs in
 structure MixedKeys where
   a : String
-  b : Nat
+  b : List Nat
   deriving Keys
 
 structure Settings where

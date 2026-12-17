@@ -2,10 +2,11 @@ import Togepi
 import Togepi.Generate
 import Togepi.Cluster
 import Togepi.Deployed
+import Togepi.Supply
 open Lean Togepi
 
 def usage : String :=
-  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies> <manifest>...\n                                  drop kept CRD versions that no cluster of those manifests runs\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest> [<revisions>]\n                                  show what a change does, like git diff: no revision compares the working tree with HEAD,\n                                  <rev> the working tree with rev, <a> <b> or <a>..<b> two commits, <a>...<b> b with where it\n                                  branched from a; --deployed compares the working tree with what each cluster runs;\n                                  --format markdown writes it for a pull request comment\n  togepi diff <manifest>          show what apply would change in each cluster\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains\n\ndiff, plan and apply reach named clusters through togepi.clusters.yaml (or $TOGEPI_CLUSTERS), which maps names to a context and kubeconfig:\n  prod:\n    context: prod-admin\n    kubeconfig: /path/to/kubeconfig\nmanifests without cluster blocks use the current context, or --context <name>\napply checks against what each cluster records, or with --against <revision> against that revision"
+  "usage:\n  togepi init <name>              create a new project in ./<name>\n  togepi update <dependencies>    resolve Dependencies into togepi.lock and generate Vendor/, e.g. togepi update MyInfra.dependencies\n  togepi generate <dependencies>  regenerate Vendor/ from togepi.lock\n  togepi prune <dependencies> <manifest>...\n                                  drop kept CRD versions that no cluster of those manifests runs\n  togepi export <manifest>        print a built Manifest as YAML (or --json), e.g. togepi export MyInfra.prod\n  togepi plan <manifest> [<revisions>]\n                                  show what a change does, like git diff: no revision compares the working tree with HEAD,\n                                  <rev> the working tree with rev, <a> <b> or <a>..<b> two commits, <a>...<b> b with where it\n                                  branched from a; --deployed compares the working tree with what each cluster runs;\n                                  --format markdown writes it for a pull request comment\n  togepi diff <manifest>          show what apply would change in each cluster\n  togepi apply <manifest>         apply a Manifest and prune the objects it no longer contains,\n                                  after asking for the inputs nobody supplied yet\n  togepi supply <manifest> [<input>]\n                                  give the manifest its inputs: the missing ones, or one by name like prod/web or prod/web.replicas;\n                                  --stdin reads that one value, --from <file> reads several as YAML, --template prints that YAML empty\n\ndiff, plan, apply and supply reach named clusters through togepi.clusters.yaml (or $TOGEPI_CLUSTERS), which maps names to a context and kubeconfig:\n  prod:\n    context: prod-admin\n    kubeconfig: /path/to/kubeconfig\nmanifests without cluster blocks use the current context, or --context <name>\napply checks against what each cluster records, or with --against <revision> against that revision"
 
 def libraryName (project : String) : String :=
   String.join <| (project.splitOn "-").map fun part => part.capitalize
@@ -203,6 +204,24 @@ def options : List String → Option (Option String × Option String)
   | "--against" :: revision :: rest => do let (context, _) ← options rest; return (context, some revision)
   | _ => none
 
+unsafe def applyManifest (name : String) (context against : Option String) : IO UInt32 := reporting do
+  let manifest ← loadBuilt name
+  let connections ← Connections.load context
+  IO.print (← manifest.deploy name connections against (← Supply.askMissing manifest connections))
+
+def supplyOptions : List String → Option Supply.Options
+  | [] => some {}
+  | "--stdin" :: rest => do return { ← supplyOptions rest with stdin := true }
+  | "--template" :: rest => do return { ← supplyOptions rest with template := true }
+  | "--from" :: file :: rest => do return { ← supplyOptions rest with file := some file }
+  | "--context" :: context :: rest => do return { ← supplyOptions rest with context := some context }
+  | name :: rest => do
+    guard !(name.startsWith "--")
+    return { ← supplyOptions rest with name := some name }
+
+unsafe def supplyManifest (name : String) (options : Supply.Options) : IO UInt32 := reporting do
+  Supply.run (← loadBuilt name) name (← Connections.load options.context) options
+
 unsafe def main : List String → IO UInt32
   | ["init", project] => initProject project
   | ["update", name] => update name
@@ -214,6 +233,9 @@ unsafe def main : List String → IO UInt32
   | ["diff", name, "--context", context] => reconcile Manifest.diff name context
   | "plan" :: name :: flags => planManifest name flags
   | "apply" :: name :: flags => match options flags with
-    | some (context, against) => reconcile (fun manifest owner context => manifest.deploy owner context against) name context
+    | some (context, against) => applyManifest name context against
+    | none => do IO.eprintln usage; return 1
+  | "supply" :: name :: flags => match supplyOptions flags with
+    | some options => supplyManifest name options
     | none => do IO.eprintln usage; return 1
   | _ => do IO.eprintln usage; return 1

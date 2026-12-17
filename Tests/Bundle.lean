@@ -34,7 +34,7 @@ def team := Namespace.object "prod" { "team" := "web" }
 def withNamespace : Manifest := { bundle := app "web" "prod" ++ ⟨[team]⟩ }
 
 #guard (toJson (Namespace.object "prod")).compress == "{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"prod\"}}"
-#guard (withNamespace.ordered.map (·.id.gvk.kind)).take 2 == ["Namespace", "ConfigMap"]
+#guard (withNamespace.expected.map (·.id.gvk.kind)).take 2 == ["Namespace", "ConfigMap"]
 #guard withNamespace.toYaml.startsWith "apiVersion: v1\nkind: Namespace\nmetadata:\n  labels:\n    team: web\n  name: prod\n"
 
 def webConfig (ns : Namespace) := config "web" ns

@@ -32,7 +32,8 @@ structure Entry where
 
 def _root_.Togepi.ObjectId.unversioned (id : ObjectId) : ObjectId := { id with gvk := { id.gvk with version := "" } }
 
-def Entry.persistent (entry : Entry) : Bool := entry.id.gvk.group == "" && entry.id.gvk.kind == "PersistentVolumeClaim"
+def Entry.persistent (entry : Entry) : Bool :=
+  entry.id.gvk.group == "" && (entry.id.gvk.kind == "PersistentVolumeClaim" || supplied entry.json)
 
 def Entry.key (entry : Entry) : Key := (entry.cluster, entry.id.unversioned)
 
@@ -108,6 +109,12 @@ def State.moved (deployed desired : State) (declared : List String) : State :=
     return { entry with cluster, owner := entry.owner.bind relocated }
 
 def State.managed (state : State) : List Key := (state.filter (·.managed)).map (·.key)
+
+/-- Takes out of the manifest's hands what is now supplied from outside. -/
+def State.handedOver (deployed desired : State) : State :=
+  deployed.map fun entry => match desired.lookup entry.key with
+    | some target => if target.managed then entry else target
+    | none => entry
 
 def State.same (state target : State) : Bool :=
   (state.managed ++ target.managed).all fun key => (state.lookup key).map (·.json) == (target.lookup key).map (·.json)

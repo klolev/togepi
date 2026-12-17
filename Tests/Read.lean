@@ -5,24 +5,24 @@ namespace Tests.Read
 
 structure CsiKeys where
   userID : String
-  userKey : String
+  userKey : Sensitive String
   deriving Keys
 
 structure Access where
-  value : String
+  value : Sensitive String
   deriving Keys
 
 def mgmt : Cluster := "mgmt"
 
-def rookNode : Reference (Secret CsiKeys) "rook-ceph" := .existing "rook-csi-rbd-node"
-def tenantAccess : Reference (Secret Access) "tenants" := .existing "tenant-a-kubeconfig"
+def rookNode : Value CsiKeys "rook-ceph" := .output ([] : List ObjectId) "rook-csi-rbd-node"
+def tenantAccess : Value Access "tenants" := .output ([] : List ObjectId) "tenant-a-kubeconfig"
 def tenantA : Cluster := "tenant-a"
 def tenantConnection : Connection := .secret (tenantAccess.key .value)
 
 #guard tenantConnection == .stored "tenants" "tenant-a-kubeconfig" "value"
 
 def secretJson (pairs : List (String × String)) : Json :=
-  Json.mkObj [("data", Json.mkObj (pairs.map fun (key, value) => (key, toJson (base64 value.toUTF8))))]
+  Json.mkObj [("kind", "Secret"), ("data", Json.mkObj (pairs.map fun (key, value) => (key, toJson (base64 value.toUTF8))))]
 
 def live (present : List (ObjectId × Json)) (object : LiveObject) : Option Json :=
   (present.find? (·.1 == object.id)).map (·.2)
@@ -69,7 +69,7 @@ def optional : Read String := ado
 #guard_msgs in
 example : Read String := ado
   let access ← mgmt.read tenantAccess
-  let node ← mgmt.read (.existing access.value : Reference (Secret CsiKeys) "rook-ceph")
+  let node ← mgmt.read (.input access.value.reveal : Value CsiKeys "rook-ceph")
   return node.userID
 
 def tenantNote (name : String) (ns : Namespace) : Object (ConfigMap StringMap) ns :=
@@ -120,7 +120,7 @@ error: an object's id, namespace or cluster depends on what is read from Secret 
 example : Manifest := .of ado
   cluster mgmt (namespaced "tenants" (config "capi"))
   let access ← mgmt.read tenantAccess
-  cluster access.value (namespaced "csi" (tenantNote "first"))
+  cluster access.value.reveal (namespaced "csi" (tenantNote "first"))
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics
@@ -149,13 +149,13 @@ example : Manifest := .of ado
     | some _ => namespaced "tenants" (config "capi")
     | none => pure ()
 
-def tenantSettings : Reference (Secret Access) "kube-system" := .existing "tenant-settings"
+def tenantSettings : Value Access "kube-system" := .output ([] : List ObjectId) "tenant-settings"
 
 def settingsNote (settings : Access) (ns : Namespace) : Object (ConfigMap StringMap) ns :=
-  { metadata.name := "settings", body.data := { "value" := settings.value } }
+  { metadata.name := "settings", body.data := { "value" := settings.value.reveal } }
 
 def firstAgain (settings : Access) (ns : Namespace) : Object (ConfigMap StringMap) ns :=
-  { metadata.name := "first", body.data := { "value" := settings.value } }
+  { metadata.name := "first", body.data := { "value" := settings.value.reveal } }
 
 def nested : Manifest := .of ado
   cluster mgmt (namespaced "tenants" (config "capi"))
@@ -197,9 +197,9 @@ example : Manifest := .of ado
   cluster mgmt (namespaced "tenants" (config "capi"))
   cluster tenantA ado
     let settings ← tenantA.read tenantSettings
-    namespaced "csi" (tenantNote settings.value)
+    namespaced "csi" (tenantNote settings.value.reveal)
 
-def otherAccess : Reference (Secret Access) "tenants" := .existing "tenant-b-kubeconfig"
+def otherAccess : Value Access "tenants" := .output ([] : List ObjectId) "tenant-b-kubeconfig"
 
 /--
 error: could not synthesize default value for parameter 'valid' using tactics

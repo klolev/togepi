@@ -20,6 +20,7 @@ instance [Keys L] : Workload (DaemonSet L ports) ports := ⟨(·.podSelector)⟩
 instance [Keys L] : PodSecurityChecks (DaemonSet L ports) := ⟨fun w => w.spec.security.violations⟩
 instance [Keys L] : ExclusiveClaims (DaemonSet L ports) where
   exclusiveClaims := fun {ns} d => PersistentVolumeClaim.ids ns d.spec.exclusiveClaims
+  uses := (Container.uses ·.spec.containers)
 
 instance [Keys L] : ToJson (DaemonSet L ports ns) where
   toJson d := Json.mkObj [("spec", Json.mkObj d.fields)]

@@ -1,5 +1,6 @@
 module
 
+public import Togepi.Core.Read
 public meta import Lean.Parser.Do
 
 @[expose] public section
@@ -10,7 +11,7 @@ open Lean Parser Term
 
 def Ado.andThen [Applicative f] (first : f Unit) (rest : f β) : f β := first *> rest
 
-class Defer (effect : Type → Type) (m : Type → Type) where
+class Defer (effect : outParam (Type → Type)) (m : Type → Type) where
   defer : effect (m Unit) → m Unit
 
 def forEach [Applicative f] (items : List α) (body : α → f Unit) : f Unit :=
@@ -88,7 +89,7 @@ macro_rules
       | [] => `(pure $body)
       | (_, first) :: rest =>
         let function ← `(fun $(reads.map (·.1))* => $body)
-        rest.foldlM (fun (combined : Term) (_, value) => `($combined <*> $value)) (← `($function <$> $first))
+        rest.foldlM (fun (combined : Term) (_, value) => `($combined <*> Togepi.Reads.reads $value)) (← `($function <$> Togepi.Reads.reads $first))
     let usedEverywhere := closure (used ++ (final.map (identifiers ·.raw)).getD [])
     if let some (name, _) := binds.find? (!usedEverywhere.contains ·.1.getId) then
       Macro.throwErrorAt name s!"`{name.getId}` is read but never used"

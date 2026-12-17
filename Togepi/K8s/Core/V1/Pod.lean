@@ -24,17 +24,27 @@ instance : KeySource (Secret K) := ⟨"secretKeyRef"⟩
 structure EnvVar (ns : Namespace) where
   private mk ::
   source : Json
+  uses : Option ObjectId := none
 
 @[no_expose] def EnvVar.value (value : String) : EnvVar ns :=
-  ⟨Json.mkObj [("value", toJson value)]⟩
+  { source := Json.mkObj [("value", toJson value)] }
+
+def EnvVar.reference (field name key : String) (optional : Bool) : Json :=
+  Json.mkObj [("valueFrom", Json.mkObj [(field, compactObject
+    [("name", toJson name), ("key", toJson key), ("optional", if optional then toJson true else .null)])])]
 
 @[no_expose] def EnvVar.fromKey [HasKeys α] [KeySource α] (ref : KeyRef α ns) : EnvVar ns :=
-  ⟨Json.mkObj [("valueFrom", Json.mkObj [(KeySource.keyRefField α,
-    compactObject [("name", toJson ref.name), ("key", toJson (Keys.name ref.key)),
-      ("optional", if Keys.optional ref.key then toJson true else .null)])])]⟩
+  { source := EnvVar.reference (KeySource.keyRefField α) ref.name (Keys.name ref.key) (Keys.optional ref.key) }
+
+@[no_expose] def EnvVar.fromValue [Keys K] (ref : ValueKey K ns) : EnvVar ns :=
+  { source := EnvVar.reference (if Keys.sensitive K then "secretKeyRef" else "configMapKeyRef") ref.value.name (Keys.name ref.key)
+      (Keys.optional ref.key)
+    uses := some ref.value.id }
 
 instance : Coe String (EnvVar ns) := ⟨EnvVar.value⟩
 instance [HasKeys α] [KeySource α] : CoeOut (KeyRef α ns) (EnvVar ns) := ⟨EnvVar.fromKey⟩
+
+instance [Keys K] : CoeOut (ValueKey K ns) (EnvVar ns) := ⟨EnvVar.fromValue⟩
 
 instance : ToJson (EnvVar ns) := ⟨(·.source)⟩
 
@@ -64,11 +74,14 @@ structure Volume (ns : Namespace) where
   source : VolumeSource
   readOnly : Bool := false
   subPath : Option String := none
+  uses : Option ObjectId := none
 
 def Volume.name (v : Volume ns) : String := v.source.volumeName
 
 def Volume.configMap (ref : Reference (ConfigMap K) ns) : Volume ns := { source := .configMap ref.name }
 def Volume.secret (ref : Reference (Secret K) ns) : Volume ns := { source := .secret ref.name }
+def Volume.value [Keys K] (value : Value K ns) : Volume ns :=
+  { source := if Keys.sensitive K then .secret value.name else .configMap value.name, uses := some value.id }
 def Volume.claim (claim : Object PersistentVolumeClaim ns) : Volume ns :=
   { source := .claim claim.metadata.name claim.body.exclusive }
 def Volume.claimTemplate (name : String) : Volume ns := { source := .claimTemplate name }
@@ -219,6 +232,10 @@ elab "ports_match" : tactic => do
       throwError "declared ports that no container exposes: {String.intercalate ", " unexposed}"
   evalTactic (← `(tactic| exact ⟨rfl, rfl, rfl⟩))
 
+def Container.uses (containers : KeyMap (Container ns)) : List ObjectId :=
+  (containers.entries.flatMap fun (_, c) =>
+    c.env.entries.filterMap (·.2.uses) ++ c.volumeMounts.entries.filterMap (·.2.uses)).eraseDups
+
 structure PodSpec (ports : List String) (ns : Namespace) where
   containers : KeyMap (Container ns)
   serviceAccount : Option (Reference ServiceAccount ns) := none
@@ -275,5 +292,6 @@ instance : Readiness (Pod ports) := ⟨some (.condition "Ready")⟩
 instance : PodSecurityChecks (Pod ports) := ⟨fun p => p.spec.security.violations⟩
 instance : ExclusiveClaims (Pod ports) where
   exclusiveClaims := fun {ns} p => PersistentVolumeClaim.ids ns p.spec.exclusiveClaims
+  uses := (Container.uses ·.spec.containers)
 
 end Togepi

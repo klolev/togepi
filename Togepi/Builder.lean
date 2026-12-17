@@ -37,7 +37,8 @@ def Bundle.of (builder : Builder Unit) : Bundle := builder.bundle
 def Builder.defer (read : Read (Builder Unit)) : Builder Unit :=
   Builder.modify fun d =>
     { d with deferred := d.deferred ++
-      [{ stage := d.stage, waits := d.waits, cluster := none, read := (fun body => (body.declarations.objects, body.declarations.deferred)) <$> read }] }
+      [{ stage := d.stage, waits := d.waits, cluster := none, read := (fun body =>
+        (body.declarations.objects.map fun o => { o with problems := [], unproven := o.unproven ++ o.problems }, body.declarations.deferred)) <$> read }] }
 
 def Builder.waitFor (objects : List ObjectId) : Builder Unit :=
   Builder.modify fun d => { d with waits := (d.waits ++ objects).eraseDups }
@@ -104,6 +105,22 @@ instance [Kind α] : NamespacedHandle ((ns : Namespace) → Object α ns l a) :=
 
 instance : NamespacedHandle (Namespaced Unit) := ⟨fun ns body => Handle.ready (body ns)⟩
 
+instance [Keys K] : Handle (Value K ns) := ⟨([·.id])⟩
+instance [Keys K] : NamespacedHandle ((ns : Namespace) → Value K ns) := ⟨fun ns value => [(value ns).id]⟩
+instance : Handle (List ObjectId) := ⟨fun ids => ids⟩
+
+def Value.output [Handle c] (producer : c) (name : String) : Value K ns := ⟨name, .output (Handle.ready producer)⟩
+
+def Value.declaration [Keys K] (value : Value K ns) : AnyObject :=
+  match value.source with
+  | .fixed data => { id := value.id, json := value.object data }
+  | .input => { id := value.id, json := .null, external := some { cluster := none, id := value.id, fields := Keys.fields K } }
+  | .output producers =>
+    { id := value.id, json := .null, external := some { cluster := none, id := value.id, producers := some producers, fields := Keys.fields K } }
+
+instance [Keys K] : CoeOut (Value K ns) (Builder Unit) := ⟨fun value => Builder.emit [value.declaration]⟩
+instance [Keys K] : CoeOut ((ns : Namespace) → Value K ns) (Namespaced Unit) := ⟨fun value ns => Builder.emitIn ns [(value ns).declaration]⟩
+
 structure Everything where
 
 class AwaitReady (c : Type) (m : Type → Type) where
@@ -121,7 +138,7 @@ instance [Handle c] : AwaitReady c Fleet := ⟨fun c => ⟨Builder.waitFor (Hand
 def awaitReady [AwaitReady c m] (component : c := by exact Everything.mk) : m Unit := AwaitReady.awaitReady component
 
 instance : Defer Read Builder := ⟨Builder.defer⟩
-instance : Defer Read Namespaced := ⟨fun read ns => Builder.defer ((· ns) <$> read)⟩
+instance : Defer Ambient Namespaced := ⟨fun read ns => Builder.defer ((· ns) <$> read ns)⟩
 instance : Defer Read Fleet := ⟨fun read => ⟨Builder.defer ((·.builder) <$> read)⟩⟩
 
 def cluster (target : Cluster) (body : Builder Unit) (via : Connection := .supplied) : Builder Unit :=

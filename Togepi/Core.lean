@@ -11,6 +11,8 @@ public import Togepi.Core.KeyMap
 public import Togepi.Core.Keys
 public import Togepi.Core.Kind
 public import Togepi.Core.Object
+public import Togepi.Core.Field
+public import Togepi.Core.Read
 public import Togepi.Core.Bundle
 public import Togepi.Core.CustomKind
 public import Togepi.Core.Yaml

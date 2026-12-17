@@ -16,20 +16,12 @@ structure Secret (K : Type) (ns : Namespace) where
 instance : Kind (Secret K) := ⟨⟨"", "v1", "Secret"⟩⟩
 instance [Keys K] : HasKeys (Secret K) := ⟨K⟩
 
-def Connection.secret [Keys K] (key : KeyRef (Secret K) ns) : Connection := .stored ns key.name (Keys.name key.key)
-
-instance [Keys K] : Readable (Secret K) where
-  Data := K
-  decode secret := do
-    let .ok (.obj data) := secret.getObjVal? "data" | Keys.ofList []
-    let pairs ← data.toList.mapM fun (key, value) => do
-      let bytes ← base64Decode (← value.getStr?.toOption)
-      return (key, ← String.fromUTF8? bytes)
-    Keys.ofList pairs
-
 instance [ToJson K] : ToJson (Secret K ns) where
   toJson s := compactObject
     [ ("type", toJson s.type), ("stringData", toJson s.data)
     , ("data", s.binaryData.toJsonWith (toJson ∘ base64)) ]
+
+def Value.secret [Keys K] (value : Value K ns) (_stored : Keys.sensitive K = true := by decide) : Reference (Secret K) ns :=
+  .existing value.name
 
 end Togepi

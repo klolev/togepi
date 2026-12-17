@@ -1,11 +1,12 @@
 module
 
-public import Togepi.Core.Object
+public import Togepi.Core.Read
 public import Togepi.Core.Question
 public import Togepi.Core.Yaml
 public import Togepi.Admission
 public import Togepi.Core.PodSecurity
 public import Togepi.Core.Cel
+public import Togepi.Immutable
 
 @[expose] public section
 
@@ -16,6 +17,7 @@ namespace Togepi
 class ExclusiveClaims {N : Type} (α : N → Type) where
   exclusiveClaims {ns : N} : α ns → List ObjectId := fun _ => []
   exclusive {ns : N} : α ns → Bool := fun _ => false
+  uses {ns : N} : α ns → List ObjectId := fun _ => []
 
 instance (priority := low) {α : N → Type} : ExclusiveClaims α := {}
 
@@ -49,68 +51,6 @@ structure Kubeconfig where
 instance : ToString Kubeconfig where
   toString k := k.name.getD (k.context.getD "current context" ++ (k.path.map (s!" of {·}")).getD "")
 
-inductive Connection where
-  | supplied
-  | stored (ns : Namespace) (name key : String)
-  deriving DecidableEq, Repr
-
-structure Cluster where
-  name : String
-  deriving DecidableEq, Repr
-
-instance : Coe String Cluster := ⟨fun name => { name }⟩
-
-instance : ToString Cluster := ⟨(·.name)⟩
-
-structure ClusterNode where
-  name : String
-  parent : Option String := none
-  connection : Connection := .supplied
-  deriving DecidableEq, Repr
-
-structure LiveObject where
-  cluster : Cluster
-  id : ObjectId
-  deriving DecidableEq
-
-instance : ToString LiveObject := ⟨fun live => s!"{live.id} in {live.cluster}"⟩
-
-structure Read (α : Type) where
-  reads : List LiveObject
-  run : (LiveObject → Option Json) → Option α
-
-@[irreducible] def Read.pure (value : α) : Read α := ⟨[], fun _ => some value⟩
-
-@[irreducible] def Read.map (f : β → α) (read : Read β) : Read α := ⟨read.reads, fun lookup => f <$> read.run lookup⟩
-
-@[irreducible] def Read.seq (f : Read (β → α)) (read : Unit → Read β) : Read α :=
-  ⟨f.reads ++ (read ()).reads, fun lookup => f.run lookup <*> (read ()).run lookup⟩
-
-instance : Applicative Read where
-  pure := Read.pure
-  map := Read.map
-  seq := Read.seq
-
-@[irreducible] def Read.select (choice : Read (β ⊕ α)) (handler : Read (β → α)) : Read α :=
-  ⟨choice.reads ++ handler.reads, fun lookup => do
-    match ← choice.run lookup with
-    | .inr value => return value
-    | .inl value => return (← handler.run lookup) value⟩
-
-class Readable {N : Type} (α : N → Type) where
-  Data : Type
-  decode : Json → Option Data
-
-@[irreducible] def Cluster.read [Scope N] [Kind α] [Readable α] (cluster : Cluster) (ref : Reference (N := N) α ns) :
-    Read (Readable.Data α) :=
-  let live : LiveObject := ⟨cluster, ref.id⟩
-  ⟨[live], fun lookup => lookup live >>= Readable.decode (α := α)⟩
-
-@[irreducible] def Cluster.read? [Scope N] [Kind α] [Readable α] (cluster : Cluster) (ref : Reference (N := N) α ns) :
-    Read (Option (Readable.Data α)) :=
-  let live : LiveObject := ⟨cluster, ref.id⟩
-  ⟨[live], fun lookup => some (lookup live >>= Readable.decode (α := α))⟩
-
 structure Chart where
   name : String
   release : String
@@ -143,6 +83,10 @@ structure AnyObject where
   prune : Option (Json → Except String Json) := none
   origin : Option String := none
   rendered : Bool := false
+  external : Option External := none
+  uses : List ObjectId := []
+  restartOnChange : Bool := true
+  unproven : List String := []
 
 def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|> o.id.readiness?
 
@@ -151,6 +95,7 @@ instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims
     [Validations α] [Transitions α] [Origin α] : CoeOut (Object (N := N) α ns l a) AnyObject :=
   ⟨fun o =>
     { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body, exclusive := ExclusiveClaims.exclusive o.body
+      uses := ExclusiveClaims.uses o.body, restartOnChange := o.metadata.restartOnChange
       recreateOnChange := o.metadata.recreateOnChange, readiness := Readiness.readiness α
       transitions := (Transitions.violations o.metadata.name · o.body)
       prune := Transitions.prune α, origin := Origin.version α
@@ -191,7 +136,7 @@ def Bundle.clusterProblems (clusters : List ClusterNode) (objects : List AnyObje
 
 def AnyObject.shape (o : AnyObject) : AnyObject :=
   { id := o.id, json := .null, exclusiveClaims := o.exclusiveClaims, exclusive := o.exclusive, mounts := o.mounts, declaredIn := o.declaredIn
-    cluster := o.cluster, podSecurity := o.podSecurity, enforces := o.enforces, problems := o.problems }
+    cluster := o.cluster, podSecurity := o.podSecurity, enforces := o.enforces, problems := o.problems, uses := o.uses }
 
 deriving instance Lean.ToExpr for GVK
 deriving instance Lean.ToExpr for ObjectId
@@ -208,14 +153,15 @@ structure Outline where
   podSecurity : List (PodSecurity.Level × String)
   enforces : Option PodSecurity.Level
   problems : List String
+  uses : List ObjectId
   deriving DecidableEq, Lean.ToExpr
 
 def AnyObject.outline (o : AnyObject) : Outline :=
-  ⟨o.id, o.exclusiveClaims, o.exclusive, o.mounts, o.declaredIn, o.cluster, o.podSecurity, o.enforces, o.problems⟩
+  ⟨o.id, o.exclusiveClaims, o.exclusive, o.mounts, o.declaredIn, o.cluster, o.podSecurity, o.enforces, o.problems, o.uses⟩
 
 def Outline.object (outline : Outline) : AnyObject :=
   { id := outline.id, json := .null, exclusiveClaims := outline.exclusiveClaims, exclusive := outline.exclusive, mounts := outline.mounts, declaredIn := outline.declaredIn
-    cluster := outline.cluster, podSecurity := outline.podSecurity, enforces := outline.enforces, problems := outline.problems }
+    cluster := outline.cluster, podSecurity := outline.podSecurity, enforces := outline.enforces, problems := outline.problems, uses := outline.uses }
 
 def Bundle.podSecurityViolations (objects : List AnyObject) : List String :=
   objects.flatMap fun o => match o.id.ns with
@@ -226,6 +172,9 @@ def Bundle.podSecurityViolations (objects : List AnyObject) : List String :=
       | some level => o.podSecurity.filterMap fun (required, message) =>
         if required.rank ≤ level.rank then some s!"{o.id}: {message} (namespace {ns} enforces {level.name})" else none
 
+def Bundle.undeclaredValues (objects : List AnyObject) : List (AnyObject × ObjectId) :=
+  objects.flatMap fun o => (o.uses.filter fun id => !objects.any fun other => other.id == id && other.cluster == o.cluster).map (o, ·)
+
 def Bundle.Consistent (clusters : List ClusterNode) (objects : List AnyObject) : Prop :=
   (objects.map (·.key)).Nodup ∧ (objects.flatMap (·.claimKeys objects)).Nodup
     ∧ Bundle.undeclaredNamespaces objects = []
@@ -235,6 +184,7 @@ def Bundle.Consistent (clusters : List ClusterNode) (objects : List AnyObject) :
     ∧ Bundle.clusterProblems clusters objects = []
     ∧ Bundle.podSecurityViolations objects = []
     ∧ objects.flatMap (·.problems) = []
+    ∧ (Bundle.undeclaredValues objects).isEmpty = true
 
 instance : Decidable (Bundle.Consistent clusters objects) := by unfold Bundle.Consistent; infer_instance
 
@@ -269,6 +219,7 @@ def Bundle.problems (clusters : List ClusterNode) (objects : List AnyObject) : L
     ++ Bundle.clusterProblems clusters objects
     ++ Bundle.podSecurityViolations objects
     ++ objects.flatMap (·.problems)
+    ++ (Bundle.undeclaredValues objects).map (fun (o, id) => s!"{o.id} uses {id}, but nothing in the manifest declares it: add its value as a line")
 
 structure RenderedOutlines where
   outlines : Lean.Expr
@@ -310,8 +261,35 @@ def Deferred.expand (deferred : Deferred) (declared : List AnyObject × List Def
                   cluster := nested.cluster <|> deferred.cluster }
   (declared.1.map placeObject, declared.2.map placeNested)
 
+def LiveObject.within (cluster : Option Cluster) (live : LiveObject) : LiveObject :=
+  { live with cluster := live.cluster <|> cluster }
+
 def Deferred.resolve (deferred : Deferred) (lookup : LiveObject → Option Json) : Option (List AnyObject × List Deferred) :=
-  deferred.expand <$> deferred.read.run lookup
+  deferred.expand <$> deferred.read.run fun live => lookup (live.within deferred.cluster)
+
+def Deferred.externals (deferred : Deferred) : List External := deferred.read.externals.map (·.within deferred.cluster)
+
+def Deferred.samples (second : External → Bool) : Nat → List Deferred → List AnyObject × List External
+  | 0, _ => ([], [])
+  | fuel + 1, deferred => deferred.foldl (init := ([], [])) fun (objects, externals) d =>
+    let sample (live : LiveObject) := (d.externals.find? (·.toLiveObject == live)).map fun external => external.sample (second external)
+    let (found, nested) := (d.resolve sample).getD ([], [])
+    let (deeper, further) := Deferred.samples second fuel nested
+    (objects ++ found ++ deeper, externals ++ d.externals ++ further)
+
+def sampleDepth : Nat := 64
+
+/-- Inputs can change at any time, so they can't decide anything that needs a migration to change. -/
+def Deferred.migrating (deferred : List Deferred) : List String :=
+  let (first, externals) := Deferred.samples (fun _ => false) sampleDepth deferred
+  (externals.filter (·.producers.isNone)).flatMap fun input =>
+    let (second, _) := Deferred.samples (·.toLiveObject == input.toLiveObject) sampleDepth deferred
+    second.flatMap fun o => match first.find? (·.key == o.key) with
+      | none => []
+      | some other =>
+        let changes := Immutable.changes o.id other.json o.json
+        if changes.isEmpty || (Immutable.changes o.id o.json other.json).isEmpty then [] else
+          [s!"{o.id} uses the input {input.toLiveObject} for {", ".intercalate changes}, which can't change without replacing it: use a fixed value"]
 
 def Deferred.step (rest : List Deferred → List AnyObject) : Option (List AnyObject × List Deferred) → List AnyObject
   | some (objects, []) => objects
@@ -355,7 +333,7 @@ private meta unsafe def evalStringsUnsafe (e : Expr) : MetaM (List String) :=
 private meta opaque evalStrings (e : Expr) : MetaM (List String)
 
 meta def readLeaf (read : Expr) : Bool :=
-  read.isAppOf ``Cluster.read || read.isAppOf ``Cluster.read?
+  read.isAppOf ``Value.fetch || read.isAppOf ``Value.fetch?
 
 meta partial def closed (unknown : FVarId → Bool) (e : Expr) : MetaM (Option Expr) := do
   let e ← instantiateMVars e
@@ -419,6 +397,8 @@ meta def objectsNil : Expr := mkApp (.const ``List.nil [0]) (.const ``AnyObject 
 meta def unfoldLevel (lookup fuel list : Expr) : MetaM Expr := do
   let rest := mkApp2 (.const ``Deferred.resolveAll []) lookup fuel
   (← listElements list).foldrM (init := objectsNil) fun deferred tail => do
+    let lookup ← withLocalDeclD `live (.const ``LiveObject []) fun live => do
+      mkLambdaFVars #[live] (mkApp lookup (← mkAppM ``LiveObject.within #[← mkAppM ``Deferred.cluster #[deferred], live]))
     let resolved ← mkAppM ``Functor.map #[mkApp (.const ``Deferred.expand []) deferred,
       ← runForm lookup (← mkAppM ``Deferred.read #[deferred])]
     mkAppM ``HAppend.hAppend #[mkApp2 (.const ``Deferred.step []) rest resolved, tail]
@@ -451,7 +431,9 @@ meta def Proving.finish (proving : Proving) (unknowns : Array (Expr × Expr)) (o
   if proving.lint then
     let all ← mkAppM ``List.append #[← mkAppM ``List.map #[.const ``AnyObject.shape [], proving.static], shapes]
     let problems ← evalProblems (mkApp2 (.const ``Bundle.problems []) proving.clusters all)
-    refuse problems (if top then "" else " once its reads resolve")
+    let found ← (← listElements (← mkAppM ``List.map #[.const ``AnyObject.unproven [], objects])).flatMapM fun problems => do
+      try evalProblems (← closedShape unknowns problems) catch _ => return []
+    refuse (problems ++ found) (if top then "" else " once its reads resolve")
   let all ← mkAppM ``HAppend.hAppend #[proving.static, objects]
   mkDecideProof (mkApp2 (.const ``Bundle.Consistent []) proving.clusters (← mkAppM ``List.map #[.const ``AnyObject.shape [], all]))
 
@@ -515,6 +497,7 @@ elab "valid_manifest" : tactic => do
     let decided ← mkDecide (mkApp2 (.const ``Bundle.Consistent []) clusters shapes)
     unless (← ofExceptKernelException (Kernel.whnf (← getEnv) (← getLCtx) decided)).isConstOf ``Bool.true do
       discard <| closedShape parameters shapes
+  if lint && !(← listElements deferred).isEmpty then refuse (← evalProblems (mkApp (.const ``Deferred.migrating []) deferred))
   let proof ← match outlines with
     | none => provenValid clusters static deferred lint
     | some ⟨outlines, problems⟩ => do
@@ -542,12 +525,5 @@ def ObjectId.applyPhase (id : ObjectId) : Nat := installPhase id.gvk.kind
 
 def Bundle.ordered (objects : List AnyObject) : List AnyObject :=
   objects.mergeSort fun a b => a.stage < b.stage || (a.stage == b.stage && a.id.applyPhase ≤ b.id.applyPhase)
-
-def Manifest.ordered (m : Manifest) : List AnyObject := Bundle.ordered m.bundle.objects
-
-def Manifest.toYaml (m : Manifest) : String :=
-  let reads := (m.deferred.flatMap (·.read.reads)).eraseDups.map (s!"# reads {·} when applied\n")
-  String.join reads ++ "---\n".intercalate ((Bundle.clusters m.ordered).map fun cluster =>
-    (cluster.map (s!"# {·}\n")).getD "" ++ Json.toYamlDocuments ((m.ordered.filter (·.cluster == cluster)).map (·.json)))
 
 end Togepi

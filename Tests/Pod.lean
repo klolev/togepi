@@ -53,7 +53,7 @@ def isolatedManifest : Manifest := .of ado
   kata
   namespaced "web" isolated
 
-#guard isolatedManifest.ordered.map (toString ·.id) == ["Namespace web", "RuntimeClass kata", "Pod web/isolated"]
+#guard isolatedManifest.expected.map (toString ·.id) == ["Namespace web", "RuntimeClass kata", "Pod web/isolated"]
 
 def binding (ns : Namespace) : Object RoleBinding ns :=
   { metadata := { name := "read" }, body := { role := role.ref, subjects := [⟨"ops", (account "ops").ref⟩] } }

@@ -25,6 +25,7 @@ instance [Keys L] : Validations (StatefulSet L ports) := ⟨fun _ w => w.volumeC
   Quantity.problems s!"volume claim template {name}: storage" claim.storage⟩
 instance [Keys L] : ExclusiveClaims (StatefulSet L ports) where
   exclusiveClaims := fun {ns} s => PersistentVolumeClaim.ids ns s.spec.exclusiveClaims
+  uses := (Container.uses ·.spec.containers)
 
 instance [Keys L] : ToJson (StatefulSet L ports ns) where
   toJson s := Json.mkObj [("spec", Json.mkObj <|

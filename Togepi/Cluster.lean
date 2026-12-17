@@ -1,6 +1,6 @@
 module
 
-public import Togepi.Core.Bundle
+public import Togepi.Expected
 public import Togepi.Admission
 public import Togepi.Core.YamlParse
 public import Togepi.Core.Base64
@@ -34,6 +34,7 @@ def stamp (owner : String) (object : Json) : Json :=
 def AnyObject.hash (o : AnyObject) : String := toString (Hashable.hash o.json.compress)
 
 def AnyObject.stamped (owner : String) (o : AnyObject) : Json :=
+  if o.external.isSome then o.json else
   let json := stamp owner o.json
   if o.recreateOnChange then addMetadata "annotations" [(hashAnnotation, toJson o.hash)] json else json
 
@@ -71,6 +72,7 @@ structure Plan where
   conflicts : List (ObjectId × String)
   recreate : List ObjectId
   unhashed : List AnyObject
+  taken : List ObjectId := []
 
 def plan (owner : String) (objects : List AnyObject) (live : List Json) : Plan :=
   let desired := objects.map (·.id)
@@ -94,7 +96,8 @@ def plan (owner : String) (objects : List AnyObject) (live : List Json) : Plan :
       let applied ← (← liveHash o)
       guard (applied != o.hash)
       return o.id
-    unhashed := objects.filter fun o => liveHash o == some none }
+    unhashed := objects.filter fun o => liveHash o == some none
+    taken := (live.filter supplied).filterMap ObjectId.ofJson? |>.filter fun id => desired.any (·.sameObject id) }
 
 def Kubeconfig.args (cluster : Kubeconfig) : Array String :=
   (cluster.path.map (#["--kubeconfig", ·])).getD #[] ++ (cluster.context.map (#["--context", ·])).getD #[]
@@ -130,8 +133,9 @@ def Kubeconfig.managed (cluster : Kubeconfig) : IO (List Json) := do
     |>.filter (!·.isEmpty)
   let listed ← cluster.bestEffort #["get", ",".intercalate resources, "--all-namespaces",
     "--selector", ownerLabel, "--show-managed-fields", "--output", "json"]
-  match Json.parse listed >>= (·.getObjValAs? (Array Json) "items") with
-  | .ok items => return items.toList
+  let supplied ← cluster.bestEffort #["get", "secrets,configmaps", "--all-namespaces", "--selector", suppliedLabel, "--output", "json"]
+  match [listed, supplied].mapM fun found => Json.parse found >>= (·.getObjValAs? (List Json) "items") with
+  | .ok items => return items.flatten
   | .error e => throw <| .userError s!"can't read the objects of {cluster}: {e}"
 
 def stampedYaml (owner : String) (objects : List AnyObject) (skip : List ObjectId := []) : String :=
@@ -258,6 +262,7 @@ structure Target where
   cluster : Kubeconfig
   objects : List AnyObject
   plan : Plan
+  externals : List External := []
 
 def missing (output : Output) : Bool :=
   ["(NotFound)", "no matches for kind", "doesn't have a resource type"].any fun reason => output.stderr.contains reason
@@ -306,6 +311,14 @@ def Kubeconfig.fetch (cluster : Kubeconfig) (id : ObjectId) : IO (Option Json) :
   let output ← (← cluster.materialize).kubectl #["get", "-f", "-", "--output", "json"] (Json.toYamlDocuments [id.stub])
   if output.exitCode != 0 then return none
   return (Json.parse output.stdout).toOption.bind only
+
+/-- Marks pods with the values from outside the manifest that they read, so changing one restarts them. -/
+def Kubeconfig.fingerprinted (cluster : Kubeconfig) (externals : List External) (o : AnyObject) : IO AnyObject := do
+  unless o.restartOnChange do return o
+  let live ← ((references o).filter fun id => externals.any (·.id == id)).filterMapM cluster.deployed
+  if live.isEmpty then return o
+  let identity (object : Json) := ((object.getObjValD "metadata").getObjValD "uid").compress
+  return annotateTemplate valuesAnnotation (fingerprint (String.join (live.map fun object => identity object ++ configContents object))) o
 
 def fills (live : String) (pattern : List String) : Bool :=
   match pattern with
@@ -431,7 +444,7 @@ def Connections.reachAll (connections : Connections) (clusters : List (Option Cl
   return (reached, unreachable)
 
 def targetsOf (objects : List AnyObject) (owner : String) (connections : Connections) (prune : Bool)
-    (replace : List (Option String × ObjectId) := []) : IO (List Target × List String) := do
+    (replace : List (Option String × ObjectId) := []) (externals : List External := []) : IO (List Target × List String) := do
   unless validLabelValue owner do
     throw <| .userError s!"{owner} can't be a label value: use at most 63 letters, digits, '-', '_' or '.'"
   let objects := Bundle.ordered objects
@@ -444,41 +457,76 @@ def targetsOf (objects : List AnyObject) (owner : String) (connections : Connect
     let plan ← kubeconfig.plan owner members
     let replaced := (members.filter fun o =>
       replace.any fun (cluster, id) => cluster == o.cluster.map (·.name) && id.sameObject o.id).map (·.id)
-    let plan := { plan with recreate := plan.recreate ++ replaced.filter (!plan.recreate.contains ·) }
+    let outside := externals.filter (·.cluster == cluster)
+    let plan := { plan with prune := plan.prune.filter fun id => !outside.any (·.id.sameObject id)
+                            recreate := plan.recreate ++ replaced.filter (!plan.recreate.contains ·) }
     targets := targets ++ [{ cluster := kubeconfig, objects := members
+                             externals := outside
                              plan := if prune then plan else { plan with prune := [] } : Target }]
   return (targets, unreachable)
 
 
 structure Resolution where
   objects : List AnyObject
+  externals : List External
   waiting : List String
+  problems : List String
 
 def Manifest.connect (manifest : Manifest) (connections : Connections) : Connections :=
   { connections with clusters := manifest.clusters }
 
-def Manifest.resolve (manifest : Manifest) (connections : Connections) : IO Resolution := do
-  let mut fetched : List (LiveObject × Option Json) := []
+/-- Values given to this run, which are written once their namespace exists. -/
+abbrev Supplied := List (External × List (String × String))
+
+def Supplied.object (objects : List AnyObject) (external : External) (pairs : List (String × String)) : AnyObject :=
+  let place := objects.find? fun o => o.id.isNamespace && some o.id.name == external.id.ns && o.cluster == external.cluster
+  { id := external.id, json := storing external.id pairs, external := some external, cluster := external.cluster
+    stage := (place.map (·.stage)).getD 0 }
+
+def Connections.stored (connections : Connections) (external : External) : IO (Option Json) := do
+  match ← connections.reach external.cluster with
+  | some kubeconfig => kubeconfig.deployed external.id
+  | none => return none
+
+def External.waiting (external : External) (object : Option Json) : List String :=
+  let keys := (external.faults object).1
+  if object.isSome && !keys.isEmpty then [s!"{external.toLiveObject} to have {", ".intercalate keys}"] else
+    let from_ := match external.producers with
+      | some producers@(_ :: _) => s!" from {", ".intercalate (producers.map toString)}"
+      | _ => ""
+    [s!"{external.toLiveObject}{from_}"]
+
+def Manifest.resolve (manifest : Manifest) (connections : Connections) (supplied : Supplied := []) : IO Resolution := do
+  let connections := manifest.connect connections
+  let externals := manifest.externals
+  let mut fetched : List (LiveObject × Option Json) := supplied.map fun (external, pairs) =>
+    (external.toLiveObject, some (storing external.id pairs))
   let mut fuel := 0
   repeat
     let known := fetched
     let lookup (live : LiveObject) := (known.find? (·.1 == live)).bind (·.2)
     let unresolved := Deferred.unresolved lookup fuel manifest.deferred
-    let missing := (unresolved.flatMap (·.read.reads)).eraseDups.filter fun live => !known.any (·.1 == live)
-    if missing.isEmpty then
-      if unresolved.any (·.resolve lookup |>.isSome) then fuel := fuel + 1 else break
-    else
-      for live in missing do
-        let object ← match ← (manifest.connect connections).reach (some live.cluster) with
-          | some kubeconfig => kubeconfig.fetch live.id
-          | none => pure none
-        fetched := fetched ++ [(live, object)]
+    let missing := (unresolved.flatMap (·.externals)).filter fun external => !known.any (·.1 == external.toLiveObject)
+    match missing with
+    | [] => if unresolved.any (·.resolve lookup |>.isSome) then fuel := fuel + 1 else break
+    | external :: _ => fetched := fetched ++ [(external.toLiveObject, ← connections.stored external)]
   let known := fetched
   let lookup (live : LiveObject) := (known.find? (·.1 == live)).bind (·.2)
-  let waiting := (Deferred.unresolved lookup fuel manifest.deferred).flatMap fun deferred =>
-    let absent := deferred.read.reads.filter (lookup · |>.isNone)
-    if absent.isEmpty then deferred.read.reads.map (s!"{·} to have the expected contents") else absent.map toString
-  return ⟨manifest.bundle.objects ++ Deferred.resolveAll lookup fuel manifest.deferred, waiting.eraseDups⟩
+  let unresolved := Deferred.unresolved lookup fuel manifest.deferred
+  let waiting := unresolved.flatMap fun deferred =>
+    (deferred.externals.filter fun external => external.faults (lookup external.toLiveObject) != ([], [])).flatMap fun external =>
+      external.waiting (lookup external.toLiveObject)
+  let objects := manifest.bundle.objects ++ Deferred.resolveAll lookup fuel manifest.deferred
+  let unreadable := externals.flatMap fun external =>
+    (external.faults (lookup external.toLiveObject)).2.map (s!"{external.toLiveObject}: {·}")
+  let problems := if unresolved.isEmpty then Bundle.problems manifest.clusters objects ++ objects.flatMap (·.unproven) else []
+  let given := supplied.map fun (external, pairs) => Supplied.object objects external pairs
+  return { objects := given ++ configured (objects.filter (·.external.isNone)), externals, waiting := waiting.eraseDups
+           problems := (unreadable ++ problems).eraseDups }
+
+def Resolution.check (resolution : Resolution) : IO Unit :=
+  unless resolution.problems.isEmpty do
+    throw <| .userError s!"the values in use break the manifest:\n  {"\n  ".intercalate resolution.problems}"
 
 def Target.heading (target : Target) (named : Bool) (output : String) : String :=
   if named && !output.isEmpty then s!"# {target.cluster}\n{output}" else output
@@ -487,15 +535,36 @@ def describeWaits (blocked : List (AnyObject × List Blocker)) : List String :=
   blocked.filterMap fun (o, blockers) =>
     if blockers.isEmpty then none else some s!"{o.id} waits for {", ".intercalate (blockers.map (·.reason))}"
 
+/-- Holds objects back until the values they use exist. -/
+def Kubeconfig.valueBlockers (cluster : Kubeconfig) (externals : List External) (blocked : List (AnyObject × List Blocker)) :
+    IO (List (AnyObject × List Blocker)) := do
+  let mut known : List (ObjectId × List Blocker) := []
+  let mut result := []
+  for (o, blockers) in blocked do
+    let mut waits := blockers
+    for external in externals.filter fun external => (references o ++ o.dependsOn).contains external.id do
+      unless known.any (·.1 == external.id) do
+        let live ← cluster.deployed external.id
+        let (absent, unreadable) := external.faults live
+        unless unreadable.isEmpty do
+          throw <| .userError s!"{external.toLiveObject}: {", ".intercalate unreadable}"
+        let reasons := if live.isSome && absent.isEmpty then [] else external.waiting live
+        known := (external.id, reasons.map ({ reason := · })) :: known
+      waits := waits ++ (known.lookup external.id).getD []
+    result := result ++ [(o, waits)]
+  return result
+
 def Target.diff (target : Target) (owner : String) : IO String := do
-  let blocked := (← target.cluster.blockers owner target.objects target.objects).map fun (o, blockers) =>
-    (o, blockers.filter (!·.internal))
+  let blocked := (← target.cluster.valueBlockers target.externals
+    (← target.cluster.blockers owner target.objects target.objects)).map fun (o, blockers) => (o, blockers.filter (!·.internal))
   let waiting := blocked.filter (!·.2.isEmpty)
   let absent ← (target.objects.filterMap (·.id.ns)).eraseDups.filterM fun ns =>
     return (← target.cluster.kubectl #["get", "namespace", ns]).exitCode != 0
   let created := (target.objects.filter fun o => o.id.ns.any absent.contains).map (·.id)
   let skip := target.plan.recreate ++ waiting.map (·.1.id) ++ created
-  let output ← target.cluster.kubectl ("diff" :: serverSideArgs).toArray (stampedYaml owner target.objects skip)
+  let objects ← target.objects.mapM fun o =>
+    if skip.contains o.id then pure o else target.cluster.fingerprinted target.externals o
+  let output ← target.cluster.kubectl ("diff" :: serverSideArgs).toArray (stampedYaml owner objects skip)
   unless output.exitCode ≤ 1 do
     throw <| .userError s!"kubectl diff failed on {target.cluster}: {output.stderr.trimAsciiEnd}"
   return output.stdout ++ String.join
@@ -542,22 +611,26 @@ def Kubeconfig.dependencyBlockers (cluster : Kubeconfig) (objects pending : List
     result := result ++ [(o, waits)]
   return result
 
-def Kubeconfig.applyObjects (cluster : Kubeconfig) (owner : String) (objects : List AnyObject) : IO String :=
-  if objects.isEmpty then pure "" else cluster.run ("apply" :: serverSideArgs).toArray (stampedYaml owner objects)
+def Kubeconfig.applyObjects (cluster : Kubeconfig) (owner : String) (objects : List AnyObject) (taken : List ObjectId := []) : IO String := do
+  let (given, own) := objects.partition fun o => o.external.isSome || taken.any (·.sameObject o.id)
+  let apply (force : List String) (objects : List AnyObject) : IO String :=
+    if objects.isEmpty then pure "" else cluster.run ("apply" :: force ++ serverSideArgs).toArray (stampedYaml owner objects)
+  return (← apply [] own) ++ (← apply ["--force-conflicts"] given)
 
 def Manifest.diff (manifest : Manifest) (owner : String) (connections : Connections) : IO String := do
   let connections := manifest.connect connections
   let resolution ← manifest.resolve connections
-  let (targets, unreachable) ← targetsOf resolution.objects owner connections resolution.waiting.isEmpty
+  resolution.check
+  let (targets, unreachable) ← targetsOf resolution.objects owner connections resolution.waiting.isEmpty [] resolution.externals
   let named := resolution.objects.any (·.cluster.isSome)
   return String.join (← targets.mapM fun target => return target.heading named (← target.diff owner))
     ++ String.join ((resolution.waiting ++ unreachable).map (s!"waiting for {·}\n"))
 
 def applyRound (objects fresh : List AnyObject) (owner : String) (connections : Connections) (prune : Bool)
     (current : IO.Ref (Option Kubeconfig)) (replace : List (Option String × ObjectId))
-    (checked : Option (List (Option String × ObjectId))) :
+    (checked : Option (List (Option String × ObjectId))) (externals : List External) :
     IO (List (Option String × ObjectId) × List String) := do
-  let (targets, unreachable) ← targetsOf objects owner connections prune replace
+  let (targets, unreachable) ← targetsOf objects owner connections prune replace externals
   let named := objects.any (·.cluster.isSome)
   let isFresh (o : AnyObject) := fresh.any (·.key == o.key)
   let last := (fresh.map (·.stage)).foldl max 0
@@ -579,14 +652,14 @@ def applyRound (objects fresh : List AnyObject) (owner : String) (connections : 
       for (target, index) in targets.zipIdx do
         let pending := remaining[index]!
         if pending.isEmpty then continue
-        let blocked ← target.cluster.dependencyBlockers target.objects pending
-          (← target.cluster.blockers owner target.objects pending)
+        let blocked ← target.cluster.valueBlockers target.externals (← target.cluster.dependencyBlockers target.objects pending
+          (← target.cluster.blockers owner target.objects pending))
         let ready := (blocked.filter (·.2.isEmpty)).map (·.1)
         if ready.isEmpty && blocked.all (·.2.all (·.internal)) then
           throw <| .userError <| s!"objects in {target.cluster} wait on each other:\n  " ++
             "\n  ".intercalate (describeWaits blocked)
         unless ready.isEmpty do
-          report target (← target.cluster.applyObjects owner ready)
+          report target (← target.cluster.applyObjects owner (← ready.mapM (target.cluster.fingerprinted target.externals)) target.plan.taken)
           progressed := true
         remaining := remaining.set index (pending.filter fun o => !ready.any (·.id == o.id))
         waits := waits ++ [(target, describeWaits blocked)]
@@ -613,8 +686,8 @@ def applyRound (objects fresh : List AnyObject) (owner : String) (connections : 
   return ((objects.filter fun o => o.cluster.all (reached.contains ·.name)).map (·.key), unreachable)
 
 def Manifest.apply (manifest : Manifest) (owner : String) (connections : Connections)
-    (replace : List (Option String × ObjectId) := []) (checked : Option (List (Option String × ObjectId)) := none) :
-    IO String := do
+    (replace : List (Option String × ObjectId) := []) (checked : Option (List (Option String × ObjectId)) := none)
+    (supplied : Supplied := []) : IO String := do
   let connections := manifest.connect connections
   let current ← IO.mkRef (none : Option Kubeconfig)
   let started ← IO.monoMsNow
@@ -623,14 +696,15 @@ def Manifest.apply (manifest : Manifest) (owner : String) (connections : Connect
   let mut first := true
   let mut reported : List String := []
   repeat
-    let resolution ← manifest.resolve connections
+    let resolution ← manifest.resolve connections supplied
+    resolution.check
     let fresh := resolution.objects.filter (!applied.contains ·.key)
     let reaching ← (Bundle.clusters fresh).filterMapM fun cluster => do
       return if (← connections.reach cluster).isSome then cluster.map (·.name) else none
     let mut unreachable := []
     if first || resolution.waiting.isEmpty || reaching.any (!reachable.contains ·) then
       let (done, waiting) ← applyRound resolution.objects fresh owner connections resolution.waiting.isEmpty current
-        (if first then replace else []) checked
+        (if first then replace else []) checked resolution.externals
       applied := (applied ++ done).eraseDups
       reachable := (reachable ++ reaching).eraseDups
       unreachable := waiting
