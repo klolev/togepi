@@ -103,6 +103,7 @@ partial def unprinted (origins : Origins) : Origins :=
 
 structure Reading where
   shape : Shape := .empty
+  lookedUp : List (List String) := []
   variables : List (String × Origins) := []
   visited : List ((String × Origins) × String) := []
   output : String := ""
@@ -124,6 +125,11 @@ partial def release (origins : Origins) : ReadM Unit :=
     | .record fields => for (_, value) in fields do release value
     | _ => pure ()
 
+/-- A value looked up by a computed key can hold any field, unless the chart also reads some by name. -/
+def settled (reading : Reading) : Shape :=
+  reading.lookedUp.foldl (init := reading.shape) fun shape path =>
+    shape.adjust (fun shape => .node (shape.opened || shape.fields.isEmpty) shape.fields) path
+
 def select (origins : Origins) (name : String) : ReadM Origins := do
   let found ← origins.mapM fun origin => do
     match origin with
@@ -141,7 +147,10 @@ where
 def selectAny (origins keys : Origins) : ReadM Origins := do
   let names := keys.filterMap fun | .text name => some name | _ => none
   if names.isEmpty then
-    release origins
+    for origin in origins do
+      match origin with
+      | .path path => modify fun s => { s with lookedUp := path :: s.lookedUp }
+      | other => release [other]
     return []
   return joined (← names.mapM (select origins))
 
@@ -336,7 +345,7 @@ def readPackage (package : Package) : Except String Read := do
     let bodies := chart.templates.map (·.2) ++ (embedded chart.values).map (·.nodes)
     bodies.zipIdx.mapM fun (body, index) => enter s!"{path}#{index}" [.root path] body
   let (pages, reading) ← (readAll.run sources).run {}
-  return { pages, shape := charts.foldl (fun shape (path, chart) => shape.adjust (·.addKeys chart.values) path) reading.shape }
+  return { pages, shape := charts.foldl (fun shape (path, chart) => shape.adjust (·.addKeys chart.values) path) (Reader.settled reading) }
 
 end Reader
 

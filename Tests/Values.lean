@@ -50,6 +50,15 @@ def reads (source : String) : Except String (List String) := do
 
 def schemas : Schemas := .load "[]"
 
+def opened (source : String) : Option (List Bool) := do
+  let parsed ← (Template.parse source).toOption
+  let { shape, .. } ← (Reader.readPackage { name := "", metadata := .null, templates := [("", parsed.nodes)] }).toOption
+  return shape.fields.map (·.2.opened)
+
+#guard opened "{{ index .Values.server .mode }}{{ .Values.server.enabled }}" == some [false]
+#guard opened "{{ index .Values.ports .name }}" == some [true]
+#guard opened "{{ range .Values.ports }}{{ end }}{{ .Values.ports.http }}" == some [true]
+
 /-- Values that stay untyped are left out. -/
 def typesOf (source : String) (values : Json := .null) : Except String (List (String × String)) := do
   let parsed ← Template.parse source
