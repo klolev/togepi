@@ -95,6 +95,13 @@ def pruneHistory (dependencies : Dependencies) (lock : List (String × LockEntry
       (IO.userError s!"{name}: can't rebuild its history: {·}")))]
   return (kept, removed)
 
+/-- A kind that several API groups define keeps its plain place for the shortest group; the others go under theirs. -/
+def groupFolder? (crds : List Json) (crd : Json) : Option String :=
+  let group (crd : Json) := (Codegen.str? (crd.getObjValD "spec") "group").getD ""
+  let kind (crd : Json) := Codegen.str? ((crd.getObjValD "spec").getObjValD "names") "kind"
+  let before (first second : String) := first.length < second.length || first.length == second.length && first < second
+  if crds.any fun other => kind other == kind crd && before (group other) (group crd) then some (Codegen.pascal (group crd)) else none
+
 def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (cache output : System.FilePath)
     (history : List (String × List History.Entry) := []) : IO (List String) := do
   if ← output.pathExists then IO.FS.removeDirAll output
@@ -106,8 +113,9 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
   let mut used : List String := []
   let mut kinds : List (String × List String) := []
   let schemas := Schemas.load (Schemas.definitionsSource (contents.flatMap (·.2.2.2.crds)))
-  if contents.any fun (_, _, _, content) => content matches .chart .. then
-    if contents.any (Codegen.pascal ·.1 == "Schemas") then throw <| .userError "a dependency can't be named schemas next to a chart"
+  let checked := contents.any fun (_, _, _, content) => !(content matches .pin)
+  if checked then
+    if contents.any (Codegen.pascal ·.1 == "Schemas") then throw <| .userError "a dependency can't be named schemas"
     let definitions := Schemas.definitionsSource (contents.flatMap (·.2.2.2.crds))
     IO.FS.writeFile (output / "Schemas.json") definitions
     modules := modules.push "Vendor.Schemas"
@@ -123,7 +131,12 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
     let directory := output / Codegen.pascal name
     let mut report : Codegen.CelReport := {}
     let mut current : List (String × String × List (String × String)) := []
+    let place (crds : List Json) (crd : Json) (moduleName : String) (directory : System.FilePath) : String × System.FilePath :=
+      match groupFolder? crds crd with
+      | some folder => (s!"{moduleName}.{folder}", directory / folder)
+      | none => (moduleName, directory)
     for crd in content.crds do
+      let (moduleName, directory) := place content.crds crd moduleName directory
       let generated ← IO.ofExcept ((Codegen.crdModule moduleName crd (versionName := some locked.version)).mapError
         (s!"{name}: {·}"))
       report := { checked := report.checked + generated.report.checked
@@ -143,11 +156,13 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
         let (imports, shared) := match current.lookup definition with
           | some (module, known) => ([module], known)
           | none => ([], [])
-        let generated ← IO.ofExcept ((Codegen.crdModule s!"{moduleName}.«{version}»" crd (shared := some shared)
+        let (scope, directory) := place (definitions.map (·.2)) crd s!"{moduleName}.«{version}»" (directory / "History" / folder)
+        let generated ← IO.ofExcept ((Codegen.crdModule scope crd (shared := some shared)
           (imports := imports)).mapError (s!"{name} {version}: {·}"))
-        IO.FS.createDirAll (directory / "History" / folder)
-        IO.FS.writeFile (directory / "History" / folder / s!"{generated.kind}.lean") generated.source
-        modules := modules.push s!"{moduleName}.History.{folder}.{generated.kind}"
+        IO.FS.createDirAll directory
+        IO.FS.writeFile (directory / s!"{generated.kind}.lean") generated.source
+        let nested := ((groupFolder? (definitions.map (·.2)) crd).map (s!"{·}.")).getD ""
+        modules := modules.push s!"{moduleName}.History.{folder}.{nested}{generated.kind}"
     if report.checked + report.transitions + report.skipped.length > 0 then
       IO.println s!"{name}: {report.checked} CEL rules checked at compile time, {report.transitions} checked against the deployed object, {report.skipped.length} not checked"
       for skipped in report.skipped do IO.println s!"  {skipped}"
@@ -164,12 +179,14 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
         s!"{Codegen.pascal name}/chart.json" (hash data) (package.calls "lookup"))
       modules := modules.push moduleName |>.push s!"{moduleName}.Values"
     | .documents text objects => do
-      let source ← IO.ofExcept ((Codegen.bundleModule moduleName text objects d.substituteVars locked.version).mapError (s!"{name}: {·}"))
+      let template ← if d.substituteVars then some <$> IO.ofExcept ((Yaml.template text).mapError (s!"{name}: {·}")) else pure none
+      let source ← IO.ofExcept ((Codegen.bundleModule moduleName text objects template locked.version).mapError (s!"{name}: {·}"))
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
       modules := modules.push moduleName
-  if contents.any fun (_, _, _, content) => content matches .chart .. then
+  if checked then
     IO.FS.writeFile (output / "Schemas.lean") (Codegen.schemasModule (hash (← IO.FS.readFile (output / "Schemas.json")))
       (kinds.map (·.1)) (kinds.flatMap (·.2)))
+  if contents.any fun (_, _, _, content) => content matches .chart .. then
     IO.FS.createDirAll (output / "Schemas")
     IO.FS.writeFile (output / "Schemas" / "Kubernetes.lean") (schemas.typesModule used.eraseDups)
     modules := modules.push "Vendor.Schemas.Kubernetes"

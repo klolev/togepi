@@ -2,6 +2,8 @@ module
 
 public import Togepi.Core
 public import Togepi.K8s.Core.V1.Pod
+public import Togepi.Schema
+public import Togepi.Cluster
 
 @[expose] public section
 
@@ -133,5 +135,29 @@ def unexposedPorts (objects : List (ObjectId × Json)) : ObjectId × Json → Li
       let target := text port ["targetPort"]
       if target == "" || exposed.contains (target, protocol port) then none
       else some s!"targets port {target}, which no container of {", ".intercalate (selected.map (toString ·.1))} exposes"
+
+partial def generated : Json → Bool
+  | .str text => text.contains generatedValue
+  | .arr items => items.any generated
+  | .obj fields => fields.any fun _ value => generated value
+  | _ => false
+
+def object (schemas : Schemas) (customKinds : List CustomKind) (ns : Namespace) (siblings : List (ObjectId × Json))
+    (id : ObjectId) (json : Json) : AnyObject :=
+  let plain : AnyObject :=
+    { id, json, rendered := true
+      podSecurity := ((pod? json).map (·.security.violations)).getD [], enforces := namespaceLevel? json
+      exclusive := exclusiveClaim json, mounts := mountedClaims (id.ns.getD ns) json
+      problems := if id.isCustomResourceDefinition then [] else
+        (((schemas.check json).getD []) ++ problems json ++ unexposedPorts siblings (id, json)).map (s!"{id}: {·}") }
+  match customKinds.find? (·.gvk == id.gvk) with
+  | some kind => if generated json then plain else kind.attach plain
+  | none => plain
+
+def bundle (schemas : Schemas) (customKinds : List CustomKind) (documents : Bundle) : Bundle :=
+  let siblings := documents.objects.map fun document => (document.id, document.json)
+  ⟨siblings.map fun (id, json) =>
+    if ObjectId.ofJson? json == some id then object schemas customKinds "default" siblings id json
+    else { id, json, rendered := true, problems := [s!"{id}: isn't valid once its variables are filled in"] }⟩
 
 end Togepi.Rendered

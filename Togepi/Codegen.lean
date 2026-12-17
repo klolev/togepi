@@ -664,23 +664,25 @@ def releaseModule (moduleName name version data : String) (digest : UInt64) (loo
   s!"  chart.release (toJson values) name capabilities raw\n\nend {moduleName}\n"
 
 def schemasModule (digest : UInt64) (modules : List String) (customKinds : List String) : String :=
-  s!"import Togepi.Helm\n{String.join (modules.map (s!"import {·}\n"))}open Togepi\n\nnamespace Vendor\n\n" ++
+  s!"import Togepi.Rendered\n{String.join (modules.map (s!"import {·}\n"))}open Togepi\n\nnamespace Vendor\n\n" ++
   s!"def schemas : Schemas := .load (include_str \"Schemas.json\") -- {digest}\n\n" ++
   s!"def customKinds : List CustomKind := [\n  {",\n  ".intercalate customKinds}]\n\nend Vendor\n"
 
-def bundleModule (moduleName : String) (text : String) (objects : List Json) (substitute : Bool)
+def bundleModule (moduleName : String) (text : String) (objects : List Json) (template : Option (List Json))
     (version : Option String := none) : Except String String := do
+  let substitute := template.isSome
   let entries ← objects.zipIdx.mapM fun (object, index) => objectEntry object index substitute
   let list := "[\n" ++ ",\n".intercalate entries ++ "]"
-  if substitute then
-    let ps := (placeholders text).foldl (init := []) fun acc p => if acc.any (·.name == p.name) then acc else acc ++ [p]
-    let fields := ps.map fun p => match p.default with
-      | some d => s!"  {identifier p.name} : String := {literal d}\n"
-      | none => s!"  {identifier p.name} : String\n"
-    let values := ", ".intercalate (ps.map fun p => s!"({literal p.name}, vars.{identifier p.name})")
-    return s!"import Togepi\nimport Togepi.Core.YamlParse\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition version}structure Variables where\n{String.join fields}\ndef source : String := {literal text}\n\ndef bundle (vars : Variables) : Bundle :=\n  let documents := (Yaml.parse (substituteVariables source [{values}])).toOption.getD []\n  ⟨{list}⟩\n\nend {moduleName}\n"
-  else
-    let json := (Json.arr objects.toArray).compress
-    return s!"import Togepi\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition version}def source : String := {literal json}\n\ndef bundle : Bundle :=\n  let documents := match Json.parse source with\n    | .ok (.arr documents) => documents.toList\n    | _ => []\n  ⟨{list}⟩\n\nend {moduleName}\n"
+  let imports := s!"import Togepi\nimport Togepi.Core.YamlParse\nimport Vendor.Schemas\nopen Lean (Json)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition version}"
+  let placeholders := if substitute then (placeholders text).foldl (init := []) fun acc p => if acc.any (·.name == p.name) then acc else acc ++ [p] else []
+  let source := template.getD objects
+  unless source.length == objects.length do throw "its documents can't be told apart"
+  let fields := placeholders.map fun p => match p.default with
+    | some d => s!"  {identifier p.name} : String := {literal d}\n"
+    | none => s!"  {identifier p.name} : String\n"
+  let values := ", ".intercalate (placeholders.map fun p => s!"({literal p.name}, vars.{identifier p.name})")
+  let (variables, binder, argument) := if substitute then (s!"structure Variables where\n{String.join fields}\n", " (vars : Variables)", "(uncheckedBundle vars)")
+    else ("", "", "uncheckedBundle")
+  return s!"{imports}{variables}def source : String := {literal (Json.arr source.toArray).compress}\n\ndef uncheckedBundle{binder} : Bundle :=\n  let documents := Yaml.fill source [{values}]\n  ⟨{list}⟩\n\ndef bundle{binder} : Bundle := Rendered.bundle Vendor.schemas Vendor.customKinds {argument}\n\nend {moduleName}\n"
 
 end Togepi.Codegen

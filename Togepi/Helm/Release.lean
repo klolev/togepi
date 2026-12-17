@@ -34,26 +34,8 @@ def placed (schemas : Schemas) (ns : Namespace) (object : Json) : Json :=
   if clusterScoped || (metadata.getObjVal? "namespace").isOk then object
   else object.setObjVal! "metadata" (metadata.setObjVal! "namespace" ns)
 
-partial def generated : Json → Bool
-  | .str text => text.contains generatedValue
-  | .arr items => items.any generated
-  | .obj fields => fields.any fun _ value => generated value
-  | _ => false
-
 def refused (name message : String) : AnyObject :=
   { id := ⟨⟨"", "v1", "Chart"⟩, name, none⟩, json := .null, problems := [message], rendered := true }
-
-def checked (schemas : Schemas) (customKinds : List CustomKind) (ns : Namespace) (siblings : List (ObjectId × Json))
-    (id : ObjectId) (json : Json) : AnyObject :=
-  let object : AnyObject :=
-    { id, json, rendered := true
-      podSecurity := ((Rendered.pod? json).map (·.security.violations)).getD [], enforces := Rendered.namespaceLevel? json
-      exclusive := Rendered.exclusiveClaim json, mounts := Rendered.mountedClaims (id.ns.getD ns) json
-      problems := if id.isCustomResourceDefinition then [] else
-        (((schemas.check json).getD []) ++ Rendered.problems json ++ Rendered.unexposedPorts siblings (id, json)).map (s!"{id}: {·}") }
-  match customKinds.find? (·.gvk == id.gvk) with
-  | some kind => if generated json then object else kind.attach object
-  | none => object
 
 def Packaged.objects (chart : Packaged) (values : Json) (name : String) (capabilities : Capabilities) (ns : Namespace) : List AnyObject :=
   let rendered (answers : Option (Array Json)) : Except Stop (List Json) := do
@@ -67,8 +49,8 @@ def Packaged.objects (chart : Packaged) (values : Json) (name : String) (capabil
     match ObjectId.ofJson? json with
     | none => refused name s!"{name} renders an object without a name: {(json.compress.take 100)}"
     | some id =>
-      { checked chart.schemas chart.customKinds ns identified id json with
-        chart := if !generated json then none else some
+      { Rendered.object chart.schemas chart.customKinds ns identified id json with
+        chart := if !Rendered.generated json then none else some
           { name := (chart.package.map (·.name)).toOption.getD "", release := name, values, releaseNamespace := ns, lookup := chart.lookup
             render := rendered ∘ some } }
 

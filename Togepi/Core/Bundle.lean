@@ -382,10 +382,14 @@ meta partial def closedShape (unknowns : Array (Expr × Expr)) (e : Expr) : Meta
   let reduced ← whnf e
   if (mentions reduced).isEmpty then return reduced
   let stuck {α : Type} : MetaM α := do
-    let sources ← (mentions reduced).toList.mapM (describeRead ·.2)
-    let subject := if (reduced.find? (·.isConstOf `Togepi.Helm.Packaged.objects)).isSome then "a chart's values depend"
-      else "an object's id, namespace or cluster depends"
-    throwError "{subject} on what is read from {", ".intercalate sources.eraseDups}"
+    let sources ← (mentions reduced).toList.mapM fun (value, leaf) => do
+      if value == leaf then return s!"{← ppExpr value}" else return s!"what is read from {← describeRead leaf}"
+    let source := ", ".intercalate sources.eraseDups
+    let uses (scope : Name) := [e, reduced].any fun e => (e.find? (·.constName?.any scope.isPrefixOf)).isSome
+    if uses `Togepi.Helm then throwError "a chart's values depend on {source}"
+    if uses `Togepi.Rendered then
+      throwError "the variables of a dependency depend on {source}, so its objects can't be checked: use uncheckedBundle"
+    throwError "an object's id, namespace or cluster depends on {source}"
   let .const name _ := reduced.getAppFn | stuck
   unless (← getEnv).isConstructor name do stuck (α := Unit)
   return mkAppN reduced.getAppFn (← reduced.getAppArgs.mapM (closedShape unknowns))
@@ -505,6 +509,12 @@ elab "valid_manifest" : tactic => do
   let outlines ← if known static && known clusters then
       evalOutlines (mkApp2 (.const ``Bundle.renderedOutlines []) clusters static)
     else pure none
+  let parameters := (collectFVars {} static).fvarIds.map fun id => (Expr.fvar id, Expr.fvar id)
+  if !parameters.isEmpty && (← listElements deferred).isEmpty then
+    let shapes ← mkAppM ``List.map #[.const ``AnyObject.shape [], static]
+    let decided ← mkDecide (mkApp2 (.const ``Bundle.Consistent []) clusters shapes)
+    unless (← ofExceptKernelException (Kernel.whnf (← getEnv) (← getLCtx) decided)).isConstOf ``Bool.true do
+      discard <| closedShape parameters shapes
   let proof ← match outlines with
     | none => provenValid clusters static deferred lint
     | some ⟨outlines, problems⟩ => do

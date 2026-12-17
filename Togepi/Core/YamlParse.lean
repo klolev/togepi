@@ -1,6 +1,7 @@
 module
 
 public import Lean.Data.Json
+public import Togepi.Core.Variables
 public import L4YAML.Parser.Composition
 
 @[expose] public section
@@ -92,5 +93,25 @@ def parse (input : String) (plainAsText := false) : Except String (List Json) :=
   let documents ← (L4YAML.TokenParser.parseYaml input).mapError toString
   let values ← documents.toList.mapM (toJson plainAsText ·.value)
   return values.filter (· != .null)
+
+def split (text : String) : List String :=
+  let startsDocument (line : String) := line.trimAsciiEnd.toString == "---" || line.startsWith "--- "
+  let (finished, last) := (text.splitOn "\n").foldl (init := (([] : List (List String)), ([] : List String))) fun (finished, lines) line =>
+    if startsDocument line then (lines :: finished, [line]) else (finished, line :: lines)
+  (last :: finished).reverse.map ("\n".intercalate ·.reverse)
+
+/-- Objects without variables as data, the others as text. -/
+def template (text : String) : Except String (List Json) := do
+  let documents ← (split text).mapM fun document => do
+    let objects ← parse document
+    return if (placeholders document).isEmpty || objects.isEmpty then objects else [.str document]
+  return documents.flatten
+
+def fill (source : String) (values : List (String × String)) : List Json :=
+  match Json.parse source with
+  | .ok (.arr documents) => documents.toList.map fun
+    | .str text => ((parse (substituteVariables text values)).toOption.bind (·.head?)).getD .null
+    | document => document
+  | _ => []
 
 end Togepi.Yaml

@@ -20,7 +20,7 @@ def customKinds : List CustomKind := [Generated.V1.customWidget]
 def rendered (objects : List AnyObject) : List AnyObject :=
   let siblings := objects.map fun o => (o.id, o.json)
   objects.map fun o =>
-    { Helm.checked schemas customKinds (o.id.ns.getD "") siblings o.id o.json with declaredIn := o.declaredIn, cluster := o.cluster }
+    { Togepi.Rendered.object schemas customKinds (o.id.ns.getD "") siblings o.id o.json with declaredIn := o.declaredIn, cluster := o.cluster }
 
 structure Facts where
   podSecurity : PodSecurity.Violations
@@ -71,5 +71,15 @@ def claimed : Migration.State := claims [Rendered.claim "ReadWriteOnce"]
 #guard match Migration.generate {} claimed (claims []) with
   | .error problems => problems == ["removing PersistentVolumeClaim apps/data deletes PersistentVolumeClaim apps/data"]
   | .ok _ => false
+
+def vendored (objects : List AnyObject) : Togepi.Bundle := Togepi.Rendered.bundle schemas customKinds ⟨objects.map fun o => { id := o.id, json := o.json }⟩
+#guard (refused ++ [Builder.emit [broken]]).all fun builder => !(Bundle.problems [] (vendored builder.bundle.objects).objects).isEmpty
+#guard manifests.all fun manifest => (vendored manifest.bundle.objects).objects.all (·.problems.isEmpty)
+
+def widgets (version : String) : List String := (Generated.Widgets.bundle { VERSION := version }).objects.flatMap (·.problems)
+#guard widgets "1.2.0" == []
+#guard widgets "1\n   broken" == ["Deployment widgets/widget-controller: isn't valid once its variables are filled in"]
+#guard (Yaml.template "a: 1\n---\nb: ${X:=2}\n--- \n# nothing\n---\nc: |\n  ---\n").toOption ==
+  some [json% { "a": 1 }, .str "---\nb: ${X:=2}", json% { "c": "---\n" }]
 
 end Tests.Parity

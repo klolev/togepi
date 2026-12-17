@@ -19,10 +19,14 @@ def generated : IO (List (System.FilePath × String)) := do
   let history ← IO.ofExcept (Codegen.crdModule "Tests.Generated.«1.0.0»" rebuilt (shared := some widget.known)
     (imports := ["Tests.Generated.Widget"]))
   let text ← IO.FS.readFile "Tests/Fixtures/bundle.yaml"
-  let bundle ← IO.ofExcept (Codegen.bundleModule "Tests.Generated.Widgets" text (← IO.ofExcept (Yaml.parse text)) true)
+  let bundle ← IO.ofExcept (Codegen.bundleModule "Tests.Generated.Widgets" text (← IO.ofExcept (Yaml.parse text)) (some (← IO.ofExcept (Yaml.template text))))
+  let definitions := Schemas.definitionsSource [crd]
+  let schemas := Codegen.schemasModule (hash definitions) ["Tests.Generated.Widget"] widget.customKinds
+  let placed (source : String) := source.replace "Vendor" "Tests.Generated"
   let gadget ← IO.ofExcept (Codegen.valuesModule "Tests.Generated.Gadget" (← readChart "Tests/Fixtures/gadget") (Schemas.load "[]"))
   return [("Tests/Generated/Widget.lean", widget.source), ("Tests/Generated/WidgetHistory.lean", history.source),
-    ("Tests/Generated/Widgets.lean", bundle), ("Tests/Generated/Gadget.lean", gadget.source)]
+    ("Tests/Generated/Widgets.lean", placed bundle),
+    ("Tests/Generated/Schemas.json", definitions), ("Tests/Generated/Schemas.lean", placed schemas), ("Tests/Generated/Gadget.lean", gadget.source)]
 
 def main : IO Unit := do
   for (path, source) in ← generated do IO.FS.writeFile path source
