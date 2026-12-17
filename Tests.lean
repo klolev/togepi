@@ -18,6 +18,7 @@ import Tests.Values
 import Tests.Helm
 import Tests.Release
 import Tests.Rendered
+import Tests.Parity
 import Tests.Answers
 import Tests.Random
 import Tests.Schema

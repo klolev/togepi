@@ -558,6 +558,7 @@ structure Generated where
   source : String
   report : CelReport
   known : List (String × String)
+  customKinds : List String := []
 
 def crdVersion (moduleName kind group scope : String) (version : Json) (shared : Option (List (String × String)))
     (origin : Option String) :
@@ -611,14 +612,17 @@ def crdModule (moduleName : String) (crd : Json) (shared : Option (List (String 
     let absolute := match versionName with
       | some named => s!"\nnamespace {moduleName}.«{named}».{namespaceName}\n\nabbrev {kind} := {fullNamespace}.{kind}\n\nend {moduleName}.«{named}».{namespaceName}\n"
       | none => ""
-    return (s!"namespace {fullNamespace}\n\n{body}\nend {fullNamespace}\n{absolute}",
+    let custom := if shared.isSome then "" else
+      s!"\ndef custom{kind} : CustomKind := .of ⟨{literal group}, {literal ((str? version "name").getD "")}, {literal kind}⟩ {kind}\n"
+    return (s!"namespace {fullNamespace}\n\n{body}{custom}\nend {fullNamespace}\n{absolute}",
       { report with skipped := report.skipped.map (s!"{kind} {namespaceName} {·}") }, known)
   let header := String.join (("Togepi" :: imports).map (s!"import {·}\n"))
     ++ "open Lean (Json ToJson toJson FromJson fromJson? JsonNumber)\nopen Togepi\n\n"
   let report := sections.foldl (fun (total : CelReport) (_, report, _) =>
     { checked := total.checked + report.checked, transitions := total.transitions + report.transitions
       skipped := total.skipped ++ report.skipped }) {}
-  return ⟨kind, header ++ "\n".intercalate (sections.map (·.1)), report, sections.flatMap (·.2.2)⟩
+  let customKinds := served.filterMap fun version => (str? version "name").map (s!"{moduleName}.{pascal ·}.custom{kind}")
+  return ⟨kind, header ++ "\n".intercalate (sections.map (·.1)), report, sections.flatMap (·.2.2), customKinds⟩
 
 def gvk (object : Json) : Option GVK := do
   let apiVersion ← str? object "apiVersion"
@@ -655,12 +659,14 @@ def pinModule (moduleName version : String) (image : Option Image) : String :=
 def releaseModule (moduleName name version data : String) (digest : UInt64) (lookup : Bool) : String :=
   s!"import Togepi.Helm\nimport {moduleName}.Values\nimport Vendor.Schemas\nopen Lean (Json toJson)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}" ++
   s!"def chart : Helm.Packaged where\n  package := Helm.Package.load (include_str {literal data}) -- {digest}\n" ++
-  s!"  schemas := Vendor.schemas\n  lookup := {lookup}\n\n" ++
+  s!"  schemas := Vendor.schemas\n  lookup := {lookup}\n  customKinds := Vendor.customKinds\n\n" ++
   s!"def release (values : Values := \{}) (name : String := {literal name}) (capabilities : Helm.Capabilities := \{})\n    (raw : Json := .null) : Namespaced Unit :=\n" ++
   s!"  chart.release (toJson values) name capabilities raw\n\nend {moduleName}\n"
 
-def schemasModule (digest : UInt64) : String :=
-  s!"import Togepi.Schema\nopen Togepi\n\nnamespace Vendor\n\ndef schemas : Schemas := .load (include_str \"Schemas.json\") -- {digest}\n\nend Vendor\n"
+def schemasModule (digest : UInt64) (modules : List String) (customKinds : List String) : String :=
+  s!"import Togepi.Helm\n{String.join (modules.map (s!"import {·}\n"))}open Togepi\n\nnamespace Vendor\n\n" ++
+  s!"def schemas : Schemas := .load (include_str \"Schemas.json\") -- {digest}\n\n" ++
+  s!"def customKinds : List CustomKind := [\n  {",\n  ".intercalate customKinds}]\n\nend Vendor\n"
 
 def bundleModule (moduleName : String) (text : String) (objects : List Json) (substitute : Bool)
     (version : Option String := none) : Except String String := do

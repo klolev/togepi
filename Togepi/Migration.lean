@@ -23,7 +23,6 @@ structure Entry where
   cluster : Option String
   id : ObjectId
   json : Json
-  persistent : Bool := false
   owner : Option Key := none
   managed : Bool := true
   transitions : Json → List String := fun _ => []
@@ -32,6 +31,8 @@ structure Entry where
   converted : Bool := false
 
 def _root_.Togepi.ObjectId.unversioned (id : ObjectId) : ObjectId := { id with gvk := { id.gvk with version := "" } }
+
+def Entry.persistent (entry : Entry) : Bool := entry.id.gvk.group == "" && entry.id.gvk.kind == "PersistentVolumeClaim"
 
 def Entry.key (entry : Entry) : Key := (entry.cluster, entry.id.unversioned)
 

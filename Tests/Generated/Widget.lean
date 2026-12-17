@@ -116,6 +116,8 @@ instance : Kind Widget := ⟨⟨"example.com", "v1", "Widget"⟩⟩
 
 instance (priority := low) : Readiness Widget := ⟨some (.condition "Ready")⟩
 
+def customWidget : CustomKind := .of ⟨"example.com", "v1", "Widget"⟩ Widget
+
 end Tests.Generated.V1
 
 namespace Tests.Generated.«2.0.0».V1
@@ -151,6 +153,8 @@ instance : Transitions Widget where
 instance : Origin Widget := ⟨some "2.0.0"⟩
 
 instance : Kind Widget := ⟨⟨"example.com", "v2beta1", "Widget"⟩⟩
+
+def customWidget : CustomKind := .of ⟨"example.com", "v2beta1", "Widget"⟩ Widget
 
 end Tests.Generated.V2beta1
 

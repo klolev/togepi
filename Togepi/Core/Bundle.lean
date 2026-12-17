@@ -30,11 +30,6 @@ class Readiness {N : Type} (α : N → Type) where
 
 instance (priority := low) {α : N → Type} : Readiness α := ⟨none⟩
 
-class Persistent {N : Type} (α : N → Type) where
-  persistent : Bool
-
-instance (priority := low) {α : N → Type} : Persistent α := ⟨false⟩
-
 def ObjectId.isCustomResourceDefinition (id : ObjectId) : Bool :=
   id.gvk.group == "apiextensions.k8s.io" && id.gvk.kind == "CustomResourceDefinition"
 
@@ -144,7 +139,6 @@ structure AnyObject where
   podSecurity : List (PodSecurity.Level × String) := []
   enforces : Option PodSecurity.Level := none
   problems : List String := []
-  persistent : Bool := false
   transitions : Json → List String := fun _ => []
   prune : Option (Json → Except String Json) := none
   origin : Option String := none
@@ -154,11 +148,11 @@ def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|>
 
 
 instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α]
-    [Validations α] [Transitions α] [Origin α] [Persistent α] : CoeOut (Object (N := N) α ns l a) AnyObject :=
+    [Validations α] [Transitions α] [Origin α] : CoeOut (Object (N := N) α ns l a) AnyObject :=
   ⟨fun o =>
     { id := o.id, json := toJson o, exclusiveClaims := ExclusiveClaims.exclusiveClaims o.body, exclusive := ExclusiveClaims.exclusive o.body
       recreateOnChange := o.metadata.recreateOnChange, readiness := Readiness.readiness α
-      persistent := Persistent.persistent α, transitions := (Transitions.violations o.metadata.name · o.body)
+      transitions := (Transitions.violations o.metadata.name · o.body)
       prune := Transitions.prune α, origin := Origin.version α
       podSecurity := PodSecurityChecks.violations o.body, problems := (Validations.violations o.metadata.name o.body).map (s!"{o.id}: {·}") }⟩
 

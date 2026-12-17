@@ -16,6 +16,7 @@ structure Packaged where
   package : Except String Package
   schemas : Schemas
   lookup : Bool
+  customKinds : List CustomKind := []
 
 def clusterScopedKinds : List String :=
   [ "Namespace", "Node", "PersistentVolume", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition"
@@ -42,6 +43,18 @@ partial def generated : Json → Bool
 def refused (name message : String) : AnyObject :=
   { id := ⟨⟨"", "v1", "Chart"⟩, name, none⟩, json := .null, problems := [message], rendered := true }
 
+def checked (schemas : Schemas) (customKinds : List CustomKind) (ns : Namespace) (siblings : List (ObjectId × Json))
+    (id : ObjectId) (json : Json) : AnyObject :=
+  let object : AnyObject :=
+    { id, json, rendered := true
+      podSecurity := ((Rendered.pod? json).map (·.security.violations)).getD [], enforces := Rendered.namespaceLevel? json
+      exclusive := Rendered.exclusiveClaim json, mounts := Rendered.mountedClaims (id.ns.getD ns) json
+      problems := if id.isCustomResourceDefinition then [] else
+        (((schemas.check json).getD []) ++ Rendered.problems json ++ Rendered.unexposedPorts siblings (id, json)).map (s!"{id}: {·}") }
+  match customKinds.find? (·.gvk == id.gvk) with
+  | some kind => if generated json then object else kind.attach object
+  | none => object
+
 def Packaged.objects (chart : Packaged) (values : Json) (name : String) (capabilities : Capabilities) (ns : Namespace) : List AnyObject :=
   let rendered (answers : Option (Array Json)) : Except Stop (List Json) := do
     render (← chart.package) values name ns capabilities answers
@@ -54,14 +67,10 @@ def Packaged.objects (chart : Packaged) (values : Json) (name : String) (capabil
     match ObjectId.ofJson? json with
     | none => refused name s!"{name} renders an object without a name: {(json.compress.take 100)}"
     | some id =>
-      { id, json, rendered := true
+      { checked chart.schemas chart.customKinds ns identified id json with
         chart := if !generated json then none else some
           { name := (chart.package.map (·.name)).toOption.getD "", release := name, values, releaseNamespace := ns, lookup := chart.lookup
-            render := rendered ∘ some }
-        podSecurity := ((Rendered.pod? json).map (·.security.violations)).getD [], enforces := Rendered.namespaceLevel? json
-        exclusive := Rendered.exclusiveClaim json, mounts := Rendered.mountedClaims (id.ns.getD ns) json
-        problems := if id.isCustomResourceDefinition then [] else
-          (((chart.schemas.check json).getD []) ++ Rendered.problems json ++ Rendered.unexposedPorts identified (id, json)).map (s!"{id}: {·}") }
+            render := rendered ∘ some } }
 
 partial def overlaid (values raw : Json) : Json :=
   match values, raw with

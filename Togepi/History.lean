@@ -18,6 +18,11 @@ def unescape (segment : String) : String := (segment.replace "~1" "/").replace "
 def operation (kind path : String) (value : Option Json := none) : Json :=
   Json.mkObj ([("op", toJson kind), ("path", toJson path)] ++ (value.map (("value", ·))).toList)
 
+def valueAt (json : Json) (path : String) : Json :=
+  ((path.splitOn "/").drop 1).foldl (init := json) fun value segment => match value with
+    | .arr items => (segment.toNat?.bind (items[·]?)).getD .null
+    | value => value.getObjValD (unescape segment)
+
 partial def diff (old new : Json) (path : String := "") : List Json :=
   match old, new with
   | .obj before, .obj after =>

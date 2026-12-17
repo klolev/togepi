@@ -104,12 +104,12 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
     return (name, d, locked, ← contentOf cache name d locked)
   let mut modules := #[]
   let mut used : List String := []
+  let mut kinds : List (String × List String) := []
   let schemas := Schemas.load (Schemas.definitionsSource (contents.flatMap (·.2.2.2.crds)))
   if contents.any fun (_, _, _, content) => content matches .chart .. then
     if contents.any (Codegen.pascal ·.1 == "Schemas") then throw <| .userError "a dependency can't be named schemas next to a chart"
     let definitions := Schemas.definitionsSource (contents.flatMap (·.2.2.2.crds))
     IO.FS.writeFile (output / "Schemas.json") definitions
-    IO.FS.writeFile (output / "Schemas.lean") (Codegen.schemasModule (hash definitions))
     modules := modules.push "Vendor.Schemas"
   for (name, d, locked, content) in contents do
     let moduleName := s!"Vendor.{Codegen.pascal name}"
@@ -132,6 +132,7 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
       IO.FS.createDirAll directory
       IO.FS.writeFile (directory / s!"{generated.kind}.lean") generated.source
       modules := modules.push s!"{moduleName}.{generated.kind}"
+      kinds := kinds ++ [(s!"{moduleName}.{generated.kind}", generated.customKinds)]
       if let some (definition, _) := (definitionsOf [crd]).head? then
         current := (definition, s!"{moduleName}.{generated.kind}", generated.known) :: current
     let retained ← IO.ofExcept ((History.versions (definitionsOf content.crds) ((history.lookup name).getD [])).mapError
@@ -167,6 +168,8 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
       IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
       modules := modules.push moduleName
   if contents.any fun (_, _, _, content) => content matches .chart .. then
+    IO.FS.writeFile (output / "Schemas.lean") (Codegen.schemasModule (hash (← IO.FS.readFile (output / "Schemas.json")))
+      (kinds.map (·.1)) (kinds.flatMap (·.2)))
     IO.FS.createDirAll (output / "Schemas")
     IO.FS.writeFile (output / "Schemas" / "Kubernetes.lean") (schemas.typesModule used.eraseDups)
     modules := modules.push "Vendor.Schemas.Kubernetes"

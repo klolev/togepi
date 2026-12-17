@@ -12,6 +12,7 @@ public import Togepi.Core.Keys
 public import Togepi.Core.Kind
 public import Togepi.Core.Object
 public import Togepi.Core.Bundle
+public import Togepi.Core.CustomKind
 public import Togepi.Core.Yaml
 public import Togepi.Core.Ado
 public import Togepi.Core.Image

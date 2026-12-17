@@ -19,7 +19,7 @@ def Manifest.exported (manifest : Manifest) : Json :=
   .arr <| manifest.ordered.toArray.map fun o => Json.mkObj
     [("cluster", Lean.toJson (o.cluster.map (·.name))),
      ("parent", Lean.toJson (o.cluster.bind fun cluster => List.lookup cluster.name manifest.parents)),
-     ("object", o.json), ("persistent", o.persistent), ("version", Lean.toJson o.origin)]
+     ("object", o.json), ("version", Lean.toJson o.origin)]
 
 namespace Migration
 
@@ -30,7 +30,7 @@ def claimTemplates (cluster : Option String) (id : ObjectId) (statefulSet : Json
   | .arr templates => templates.toList.filterMap fun template => do
     let name ← ((template.getObjValD "metadata").getObjValAs? String "name").toOption
     return { cluster, id := ⟨⟨"", "v1", "PersistentVolumeClaim"⟩, s!"{name}-{id.name}-*", id.ns⟩, json := template,
-             persistent := true, managed := false, owner := if deleted then some (cluster, id.unversioned) else none }
+             managed := false, owner := if deleted then some (cluster, id.unversioned) else none }
   | _ => []
 
 def withClaims (entry : Entry) : List Entry :=
@@ -47,12 +47,12 @@ def stateOf (exported : Json) : Except String State := do
     match ObjectId.ofJson? object with
     | none => []
     | some id =>
-      withClaims { cluster := (item.getObjValAs? String "cluster").toOption, id, json := object, persistent := item.getObjValD "persistent" == Json.bool true
+      withClaims { cluster := (item.getObjValAs? String "cluster").toOption, id, json := object
                    origin := (item.getObjValAs? String "version").toOption }
 
 def stateOfObjects (objects : List AnyObject) (parents : List (String × String) := []) : State :=
   State.nested (parents := parents) <| objects.flatMap fun o => withClaims
-    { cluster := o.cluster.map (·.name), id := o.id, json := o.json, persistent := o.persistent
+    { cluster := o.cluster.map (·.name), id := o.id, json := o.json
       transitions := o.transitions, prune := o.prune, origin := o.origin }
 
 def stateOfLive (cluster : Option String) (owner : String) (live : List Json) (desired : State) : State :=
@@ -63,8 +63,7 @@ def stateOfLive (cluster : Option String) (owner : String) (live : List Json) (d
       match desired.lookup (cluster, id.unversioned) with
       | some _ => desired.filter fun entry =>
           entry.key == (cluster, id.unversioned) || entry.owner == some (cluster, id.unversioned)
-      | none => withClaims { cluster, id, json := object
-                             persistent := id.gvk.group == "" && id.gvk.kind == "PersistentVolumeClaim" }
+      | none => withClaims { cluster, id, json := object }
 
 def body (object : Json) : Json :=
   match object with
@@ -78,6 +77,8 @@ def withBody (object body : Json) : Json :=
 
 def fieldPath (pointer : String) : String :=
   ".".intercalate (((pointer.splitOn "/").drop 1).map History.unescape)
+
+def blank (value : Json) : Bool := [Json.null, Json.arr #[], Json.mkObj []].contains value
 
 def webhookConverted (desired : State) (gvk : GVK) : Bool :=
   desired.any fun entry => entry.id.isCustomResourceDefinition && Entry.defines entry.json gvk &&
@@ -105,8 +106,10 @@ def prepare (acknowledged : List ObjectId) (deployed desired : State) : Prepared
         else match prune (body previous.json) with
         | .error message => keep previous [] [s!"{entry.id} as deployed doesn't fit the current types: {message}"]
         | .ok pruned =>
-          let lost := ((History.diff (body previous.json) pruned).filter (·.getObjValD "op" == Json.str "remove")).filterMap
-            fun operation => (operation.getObjValAs? String "path").toOption.map fieldPath
+          let lost := (History.diff (body previous.json) pruned).filterMap fun operation => do
+            let path ← (operation.getObjValAs? String "path").toOption
+            guard (operation.getObjValD "op" == Json.str "remove" && !blank (History.valueAt (body previous.json) path))
+            return fieldPath path
           let read := { previous with json := withBody previous.json pruned }
           let pronoun := if lost.length == 1 then "it" else "them"
           if lost.isEmpty then keep read
