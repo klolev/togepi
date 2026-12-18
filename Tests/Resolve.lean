@@ -38,4 +38,15 @@ def versions := (chartVersions "https://helm.cilium.io" "cilium" index).toOption
 #guard lockfileYaml [("ceph", { requested := "~20.2", resolved := ⟨"v20.2.5", "v20.2.5"⟩, artifacts := [], image := some ⟨"quay.io/ceph/ceph", "v20.2.5", "sha256:abc"⟩ })] ==
   "dependencies:\n  ceph:\n    appVersion: v20.2.5\n    image:\n      digest: sha256:abc\n      repository: quay.io/ceph/ceph\n      tag: v20.2.5\n    requested: ~20.2\n    version: v20.2.5\n"
 
+def advertisement : String :=
+  "001e# service=git-upload-pack\n0000015a2e58a3e6d9b466ce4d38c9f01745acfa71c3d291 HEAD\x00multi_ack symref=HEAD:refs/heads/main\n" ++
+  "003f1111111111111111111111111111111111111111 refs/heads/main-old\n" ++
+  "003d2e58a3e6d9b466ce4d38c9f01745acfa71c3d291 refs/heads/main\n0000"
+
+#guard branchCommit advertisement "main" == some "2e58a3e6d9b466ce4d38c9f01745acfa71c3d291"
+#guard branchCommit advertisement "main-old" == some "1111111111111111111111111111111111111111"
+#guard branchCommit advertisement "dev" == none
+
+example : Dependencies := { entries := { "app" := { version := "main", source := .git "https://example.com/app.git" } } }
+
 end Tests.Resolve

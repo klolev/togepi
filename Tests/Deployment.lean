@@ -240,4 +240,19 @@ def plain : Manifest := .of ado
   (·.dependsOn.map toString == ["ClusterRole reader"])
 #guard plain.bundle.objects.all (·.dependsOn.isEmpty)
 
+def nodePorts (port : Nat) (ns : Namespace) : Object Service ns :=
+  { metadata.name := "web", body := { selector := (web ns).selector, ports := [{ target := "http", nodePort := some port }] } }
+
+#guard ((toJson (nodePorts 30080 "prod")).getObjValD "spec").compress ==
+  "{\"ports\":[{\"name\":\"http\",\"nodePort\":30080,\"port\":80,\"targetPort\":\"http\"}],\"selector\":{\"app.kubernetes.io/name\":\"web\"},\"type\":\"NodePort\"}"
+
+/--
+error: could not synthesize default value for parameter 'valid' using tactics
+---
+error: invalid bundle:
+Service prod/web: port http: nodePort 8080 is outside 30000-32767
+-/
+#guard_msgs in
+example : Manifest := .of (namespaced "prod" (nodePorts 8080))
+
 end Tests.Deployment

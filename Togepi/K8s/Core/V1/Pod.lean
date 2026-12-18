@@ -120,6 +120,8 @@ instance : ToJson SeccompProfile where
     | .unconfined => Json.mkObj [("type", "Unconfined")]
     | .localhost path => Json.mkObj [("type", "Localhost"), ("localhostProfile", toJson path)]
 
+abbrev AppArmorProfile := SeccompProfile
+
 structure Capabilities where
   add : List String := []
   drop : List String := []
@@ -135,13 +137,14 @@ structure SecurityContext where
   readOnlyRootFilesystem : Option Bool := none
   capabilities : Capabilities := {}
   seccompProfile : Option SeccompProfile := none
+  appArmorProfile : Option AppArmorProfile := none
 
 instance : ToJson SecurityContext where
   toJson c := optionalObject
     [ ("runAsNonRoot", toJson c.runAsNonRoot), ("runAsUser", toJson c.runAsUser), ("runAsGroup", toJson c.runAsGroup)
     , ("privileged", toJson c.privileged), ("allowPrivilegeEscalation", toJson c.allowPrivilegeEscalation)
     , ("readOnlyRootFilesystem", toJson c.readOnlyRootFilesystem), ("capabilities", toJson c.capabilities)
-    , ("seccompProfile", toJson c.seccompProfile) ]
+    , ("seccompProfile", toJson c.seccompProfile), ("appArmorProfile", toJson c.appArmorProfile) ]
 
 structure PodSecurityContext where
   runAsNonRoot : Option Bool := none
@@ -157,23 +160,41 @@ instance : ToJson PodSecurityContext where
     , ("fsGroup", toJson c.fsGroup), ("supplementalGroups", toJson c.supplementalGroups)
     , ("seccompProfile", toJson c.seccompProfile) ]
 
+structure Amounts where
+  cpu : Option String := none
+  memory : Option String := none
+
+instance : ToJson Amounts := ⟨fun a => optionalObject [("cpu", toJson a.cpu), ("memory", toJson a.memory)]⟩
+
+def Amounts.problems (path : String) (a : Amounts) : List String :=
+  [("cpu", a.cpu), ("memory", a.memory)].flatMap fun (name, amount) =>
+    (amount.map (Quantity.problems s!"{path}.{name}")).getD []
+
+structure Resources where
+  requests : Amounts := {}
+  limits : Amounts := {}
+
+instance : ToJson Resources := ⟨fun r => optionalObject [("requests", toJson r.requests), ("limits", toJson r.limits)]⟩
+
 structure Container (ns : Namespace) where
   image : String
   command : List String := []
   args : List String := []
+  workingDir : Option String := none
   env : KeyMap (EnvVar ns) := {}
   ports : KeyMap Nat := {}
   volumeMounts : KeyMap (Volume ns) := {}
   securityContext : SecurityContext := {}
+  resources : Resources := {}
 
 instance : ToJson (Container ns) where
   toJson c := compactObject
-    [ ("image", toJson c.image), ("command", toJson c.command), ("args", toJson c.args)
+    [ ("image", toJson c.image), ("command", toJson c.command), ("args", toJson c.args), ("workingDir", toJson c.workingDir)
     , ("env", c.env.toNamedList)
     , ("ports", toJson <| c.ports.entries.map fun (name, port) =>
         Json.mkObj [("name", toJson name), ("containerPort", toJson port)])
     , ("volumeMounts", toJson <| c.volumeMounts.entries.map fun (path, v) => v.mountJson path)
-    , ("securityContext", toJson c.securityContext) ]
+    , ("securityContext", toJson c.securityContext), ("resources", toJson c.resources) ]
 
 def Container.portNames (containers : KeyMap (Container ns)) : List String :=
   containers.entries.flatMap (·.2.ports.keys)
@@ -256,9 +277,14 @@ def PodSpec.security (s : PodSpec ports ns) : PodSecurity.Pod :=
     containers := s.containers.entries.map fun (name, c) =>
       let context := c.securityContext
       { name, runAsNonRoot := context.runAsNonRoot, runAsUser := context.runAsUser
-        seccompConfined := context.seccompProfile.map (·.confined), privileged := context.privileged == some true
+        seccompConfined := context.seccompProfile.map (·.confined), appArmorConfined := context.appArmorProfile.all (·.confined)
+        privileged := context.privileged == some true
         allowPrivilegeEscalation := context.allowPrivilegeEscalation
         added := context.capabilities.add, dropped := context.capabilities.drop } }
+
+def PodSpec.problems (s : PodSpec ports ns) : List String :=
+  s.containers.entries.flatMap fun (name, c) =>
+    c.resources.requests.problems s!"container {name}: requests" ++ c.resources.limits.problems s!"container {name}: limits"
 
 def PodSpec.containerPorts (s : PodSpec ports ns) : List (String × Nat) :=
   Container.portEntries s.containers
@@ -290,6 +316,7 @@ instance : ToJson (Pod ports ns) := ⟨fun p => Json.mkObj [("spec", toJson p.sp
 instance : Kind (Pod ports) := ⟨⟨"", "v1", "Pod"⟩⟩
 instance : Readiness (Pod ports) := ⟨some (.condition "Ready")⟩
 instance : PodSecurityChecks (Pod ports) := ⟨fun p => p.spec.security.violations⟩
+instance : Validations (Pod ports) := ⟨fun _ p => p.spec.problems⟩
 instance : ExclusiveClaims (Pod ports) where
   exclusiveClaims := fun {ns} p => PersistentVolumeClaim.ids ns p.spec.exclusiveClaims
   uses := (Container.uses ·.spec.containers)

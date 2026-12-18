@@ -27,6 +27,7 @@ elab "port_exposed" : tactic => do
 structure ServicePort (ports : List String) where
   target : String
   port : Option Nat := none
+  nodePort : Option Nat := none
   exposed : target ∈ ports := by port_exposed
 
 instance : CoeOut (Selector ports ns) ((ports : List String) × Selector ports ns) := ⟨fun s => ⟨ports, s⟩⟩
@@ -44,14 +45,18 @@ instance : Kind Service := ⟨⟨"", "v1", "Service"⟩⟩
 
 def Service.portNames (s : Service ns) : List String := s.ports.map (·.target)
 
+instance : Validations Service := ⟨fun _ s => s.ports.filterMap fun p => p.nodePort.bind fun port =>
+  if 30000 ≤ port && port ≤ 32767 then none else some s!"port {p.target}: nodePort {port} is outside 30000-32767"⟩
+
 instance : ToJson (Service ns) where
-  toJson s := Json.mkObj [("spec", Json.mkObj
-    [ ("selector", toJson s.selector.2.matchLabels)
+  toJson s := Json.mkObj [("spec", compactObject
+    [ ("type", if s.ports.any (·.nodePort.isSome) then toJson "NodePort" else .null)
+    , ("selector", toJson s.selector.2.matchLabels)
     , ("ports", toJson <| s.ports.map fun p =>
         let containerPort := s.selector.2.portNumbers.lookup p.target
         compactObject
           [ ("name", toJson p.target)
           , ("port", toJson (p.port <|> containerPort))
-          , ("targetPort", toJson p.target) ]) ])]
+          , ("targetPort", toJson p.target), ("nodePort", toJson p.nodePort) ]) ])]
 
 end Togepi

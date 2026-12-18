@@ -26,7 +26,8 @@ def Version.isRange : Version → Bool
 inductive Source
   | helm (repository chart : String)
   | github (repository : String) (asset : Option String := none)
-  | image (repository : String)
+  | image (repository : String) (variant : Option String := none)
+  | git (repository : String)
   | url (locations : Resolved → List String)
 
 structure Dependency where
@@ -52,9 +53,10 @@ def Dependencies.cyclic (entries : KeyMap Dependency) : List String :=
   entries.keys.filter fun name => returns name entries.keys.length name
 
 def Dependencies.invalidVersions (entries : KeyMap Dependency) : List String :=
-  entries.entries.filterMap fun (name, d) => match d.version with
-    | .constraint text => if (Requirement.parse? text).isNone then some s!"{name} ({text})" else none
-    | .follows .. => none
+  entries.entries.filterMap fun (name, d) => match d.version, d.source with
+    | .constraint _, .git _ => none
+    | .constraint text, _ => if (Requirement.parse? text).isNone then some s!"{name} ({text})" else none
+    | .follows .., _ => none
 
 def Dependencies.unpinnedUrls (entries : KeyMap Dependency) : List String :=
   entries.entries.filterMap fun (name, d) => match d.source with

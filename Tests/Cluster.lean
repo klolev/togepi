@@ -68,6 +68,16 @@ def recreated : AnyObject :=
 #guard (plan "Infra.prod" [{ recreated with recreateOnChange := false }]
   [live "storage.k8s.io/v1" "StorageClass" "fast" none "Infra.prod" (hash := "old")]).recreate == []
 
+def buildJob : ObjectId := ⟨⟨"batch", "v1", "Job"⟩, "build", some "builds"⟩
+def job : AnyObject := { id := buildJob, json := Json.mkObj [("metadata", Json.mkObj [("name", "build")])] }
+def failed (object : Json) : Json :=
+  object.setObjVal! "status" (Json.mkObj [("conditions", Json.arr #[Json.mkObj [("type", "Failed"), ("status", "True")]])])
+
+#guard job.recreates
+#guard (plan "Infra.prod" [job] [live "batch/v1" "Job" "build" (some "builds") "Infra.prod" (hash := "old")]).recreate == [buildJob]
+#guard (plan "Infra.prod" [job] [live "batch/v1" "Job" "build" (some "builds") "Infra.prod" (hash := job.hash)]).recreate == []
+#guard (plan "Infra.prod" [job] [failed (live "batch/v1" "Job" "build" (some "builds") "Infra.prod" (hash := job.hash))]).recreate == [buildJob]
+
 end Tests.Cluster
 
 namespace Tests.Cluster

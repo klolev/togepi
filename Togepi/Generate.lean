@@ -121,11 +121,12 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
     modules := modules.push "Vendor.Schemas"
   for (name, d, locked, content) in contents do
     let moduleName := s!"Vendor.{Codegen.pascal name}"
-    if let .image repository := d.source then
-      unless locked.image.any (·.repository == repository) do
-        throw <| .userError s!"{name}: togepi.lock has no image for {repository}; run togepi update"
+    if let .image repository variant := d.source then
+      unless locked.image.any fun image => image.repository == repository && variant.all (image.tag.endsWith s!"-{·}") do
+        throw <| .userError s!"{name}: togepi.lock has no image for {repository}{(variant.map (s!" ({·})")).getD ""}; run togepi update"
     if content matches .pin then
-      IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") (Codegen.pinModule moduleName locked.version locked.image)
+      IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") (Codegen.pinModule moduleName locked.version locked.image
+        (if let .git repository := d.source then some repository else none))
       modules := modules.push moduleName
       continue
     let directory := output / Codegen.pascal name

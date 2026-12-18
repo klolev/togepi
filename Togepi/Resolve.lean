@@ -214,7 +214,21 @@ def choose (name : String) (requested : String) (requirement : Requirement) (ava
     | throw <| .userError s!"{name}: no version matches {requested}"
   return version
 
+def branchCommit (advertisement branch : String) : Option String :=
+  let ref := s!" refs/heads/{branch}"
+  (advertisement.splitOn "\n").findSome? fun line =>
+    let line := (line.splitOn "\x00").headD ""
+    if line.endsWith ref then some ((line.dropEnd ref.length).takeEnd 40).toString else none
+
+def gitCommit (repository branch : String) : IO String := do
+  let some commit := branchCommit (← fetchText s!"{repository}/info/refs?service=git-upload-pack") branch
+    | throw <| .userError s!"{repository} has no branch {branch}"
+  return commit
+
 def resolveOne (cache : System.FilePath) (name : String) (d : Dependency) : ResolveM Locked := do
+  if let (.git repository, .constraint branch) := (d.source, d.version) then
+    let commit ← gitCommit repository branch
+    return { requested := branch, resolved := ⟨commit, commit⟩, artifacts := [] }
   let (requested, requirement) ← requirementOf name d
   match d.source with
   | .helm repository chart =>
@@ -230,9 +244,14 @@ def resolveOne (cache : System.FilePath) (name : String) (d : Dependency) : Reso
     let tag ← choose name requested requirement (← releaseTags repository)
     let artifacts ← asset.toList.mapM fun asset => download s!"https://github.com/{repository}/releases/download/{tag}/{asset}" cache
     return { requested, resolved := ⟨tag, tag⟩, artifacts }
-  | .image repository =>
-    let tag ← choose name requested requirement (← imageTags repository)
-    return { requested, resolved := ⟨tag, tag⟩, artifacts := [], image := some ⟨repository, tag, ← imageDigest repository tag⟩ }
+  | .git _ => throw <| .userError s!"{name}: a git dependency's version is the branch it follows"
+  | .image repository variant =>
+    let suffix := (variant.map (s!"-{·}")).getD ""
+    let versions := (← imageTags repository).filterMap fun tag =>
+      if suffix.isEmpty then some tag else (tag.dropSuffix? suffix).map (·.toString)
+    let version ← choose name requested requirement versions
+    let tag := version ++ suffix
+    return { requested, resolved := ⟨version, version⟩, artifacts := [], image := some ⟨repository, tag, ← imageDigest repository tag⟩ }
   | .url locations =>
     let version ← match requirement with
       | .exact version => pure version

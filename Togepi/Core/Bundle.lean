@@ -25,6 +25,7 @@ inductive ReadyCheck
   | condition (name : String)
   | jsonPath (path value : String)
   | rollout
+  | complete
   deriving DecidableEq, Repr
 
 class Readiness {N : Type} (α : N → Type) where
@@ -89,6 +90,10 @@ structure AnyObject where
   unproven : List String := []
 
 def AnyObject.readyCheck? (o : AnyObject) : Option ReadyCheck := o.readiness <|> o.id.readiness?
+
+def ObjectId.isJob (id : ObjectId) : Bool := id.gvk.group == "batch" && id.gvk.kind == "Job"
+
+def AnyObject.recreates (o : AnyObject) : Bool := o.recreateOnChange || o.id.isJob
 
 
 instance [Scope N] [Kind α] [ToJson (α ns)] [Keys l] [Keys a] [ExclusiveClaims α] [Readiness α] [PodSecurityChecks α]

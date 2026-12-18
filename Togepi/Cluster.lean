@@ -33,10 +33,10 @@ def stamp (owner : String) (object : Json) : Json :=
 
 def AnyObject.hash (o : AnyObject) : String := toString (Hashable.hash o.json.compress)
 
-def AnyObject.stamped (owner : String) (o : AnyObject) : Json :=
+def AnyObject.stamped (owner : String) (o : AnyObject) (hashed : Bool := true) : Json :=
   if o.external.isSome then o.json else
   let json := stamp owner o.json
-  if o.recreateOnChange then addMetadata "annotations" [(hashAnnotation, toJson o.hash)] json else json
+  if hashed && o.recreates then addMetadata "annotations" [(hashAnnotation, toJson o.hash)] json else json
 
 def ObjectId.sameObject (a b : ObjectId) : Bool :=
   a.gvk.group == b.gvk.group && a.gvk.kind == b.gvk.kind && a.name == b.name && a.ns == b.ns
@@ -74,13 +74,18 @@ structure Plan where
   unhashed : List AnyObject
   taken : List ObjectId := []
 
+def condition? (object : Json) (type : String) : Option Json :=
+  match (object.getObjValD "status").getObjValD "conditions" with
+  | .arr conditions => conditions.find? fun c => c.getObjValD "type" == Json.str type && c.getObjValD "status" == Json.str "True"
+  | _ => none
+
 def plan (owner : String) (objects : List AnyObject) (live : List Json) : Plan :=
   let desired := objects.map (·.id)
   let owned := live.filter (ownerOf? · == some owner)
+  let liveObject (o : AnyObject) : Option Json := owned.find? fun object => (ObjectId.ofJson? object).any (·.sameObject o.id)
   let liveHash (o : AnyObject) : Option (Option String) := do
-    guard o.recreateOnChange
-    let object ← owned.find? fun object => (ObjectId.ofJson? object).any (·.sameObject o.id)
-    return metadataValue? "annotations" hashAnnotation object
+    guard o.recreates
+    return metadataValue? "annotations" hashAnnotation (← liveObject o)
   { prune := List.mergeSort (le := fun a b => a.applyPhase ≥ b.applyPhase) <| owned.filterMap fun object => do
       guard (appliedByTogepi object)
       let id ← ObjectId.ofJson? object
@@ -93,8 +98,8 @@ def plan (owner : String) (objects : List AnyObject) (live : List Json) : Plan :
       guard (desired.any (·.sameObject id))
       return (id, other)
     recreate := objects.filterMap fun o => do
-      let applied ← (← liveHash o)
-      guard (applied != o.hash)
+      let object ← liveObject o
+      guard (o.id.isJob && (condition? object "Failed").isSome || (liveHash o).any (·.any (· != o.hash)))
       return o.id
     unhashed := objects.filter fun o => liveHash o == some none
     taken := (live.filter supplied).filterMap ObjectId.ofJson? |>.filter fun id => desired.any (·.sameObject id) }
@@ -149,7 +154,7 @@ def Kubeconfig.plan (cluster : Kubeconfig) (owner : String) (objects : List AnyO
     throw <| .userError <| s!"objects in {cluster} managed by another manifest:\n" ++ "\n".intercalate
       (plan.conflicts.map fun (id, other) => s!"  {id} ({other})")
   let changed ← plan.unhashed.filterM fun o => do
-    return (← cluster.kubectl ("diff" :: serverSideArgs).toArray (stampedYaml owner [{ o with recreateOnChange := false }])).exitCode != 0
+    return (← cluster.kubectl ("diff" :: serverSideArgs).toArray (Json.toYamlDocuments [o.stamped owner (hashed := false)])).exitCode != 0
   return { plan with recreate := plan.recreate ++ changed.map (·.id) }
 
 def Kubeconfig.delete (cluster : Kubeconfig) (objects : List ObjectId) : IO String :=
@@ -199,6 +204,7 @@ def Kubeconfig.conversion (cluster : Kubeconfig) (definition : String) : IO (Opt
 structure Blocker where
   reason : String
   internal : Bool := false
+  bounded : Bool := false
 
 def Kubeconfig.blockers (cluster : Kubeconfig) (owner : String) (objects pending : List AnyObject) :
     IO (List (AnyObject × List Blocker)) := do
@@ -579,15 +585,30 @@ def ReadyCheck.args (check : ReadyCheck) (timeout : String) : Array String :=
   | .condition name => #["wait", s!"--for=condition={name}", timeout, "-f", "-"]
   | .jsonPath path value => #["wait", s!"--for=jsonpath={path}={value}", timeout, "-f", "-"]
   | .rollout => #["rollout", "status", timeout, "-f", "-"]
+  | .complete => #["wait", "--for=condition=Complete", timeout, "-f", "-"]
+
+def Kubeconfig.finished (cluster : Kubeconfig) (id : ObjectId) : IO Bool := do
+  let some live ← cluster.fetch id | return false
+  if let some failed := condition? live "Failed" then
+    let message := (failed.getObjValAs? String "message").toOption.getD "it failed"
+    throw <| .userError s!"{id} failed: {message}\n  see kubectl logs --namespace {id.ns.getD "default"} job/{id.name}"
+  return (condition? live "Complete").isSome
 
 def Kubeconfig.await (cluster : Kubeconfig) (objects : List AnyObject) : IO String := do
-  let checks := (objects.filterMap (·.readyCheck?)).eraseDups
-  String.join <$> checks.mapM fun check => do
-    let stubs := Json.toYamlDocuments <| (objects.filter (·.readyCheck? == some check)).map (·.id.stub)
+  let (jobs, others) := objects.partition (·.readyCheck? == some .complete)
+  let checks := (others.filterMap (·.readyCheck?)).eraseDups
+  let output ← String.join <$> checks.mapM fun check => do
+    let stubs := Json.toYamlDocuments <| (others.filter (·.readyCheck? == some check)).map (·.id.stub)
     cluster.run (check.args waitTimeout) stubs
+  let mut running := jobs
+  while !running.isEmpty do
+    running ← running.filterM fun job => return !(← cluster.finished job.id)
+    unless running.isEmpty do IO.sleep 2000
+  return output
 
 def Kubeconfig.ready (cluster : Kubeconfig) (o : AnyObject) : IO Bool := do
   let some check := o.readyCheck? | return true
+  if check == .complete then return ← cluster.finished o.id
   return (← cluster.kubectl (check.args "--timeout=1s") (Json.toYamlDocuments [o.id.stub])).exitCode == 0
 
 def Kubeconfig.dependencyBlockers (cluster : Kubeconfig) (objects pending : List AnyObject)
@@ -607,7 +628,7 @@ def Kubeconfig.dependencyBlockers (cluster : Kubeconfig) (objects pending : List
           let ready ← cluster.ready target
           known := (dependency, ready) :: known
           pure ready
-      unless ready do waits := waits ++ [{ reason := s!"{dependency} to be ready" }]
+      unless ready do waits := waits ++ [{ reason := s!"{dependency} to be ready", bounded := target.readyCheck? == some .complete }]
     result := result ++ [(o, waits)]
   return result
 
@@ -644,10 +665,11 @@ def applyRound (objects fresh : List AnyObject) (owner : String) (connections : 
   for target in targets do report target (← target.cluster.delete target.plan.recreate)
   for stage in List.range (last + 1) do
     let mut remaining := targets.map fun target => target.objects.filter fun o => o.stage == stage && isFresh o
-    let started ← IO.monoMsNow
+    let mut started ← IO.monoMsNow
     let mut reported : List String := []
     while remaining.any (!·.isEmpty) do
       let mut progressed := false
+      let mut bounded := true
       let mut waits : List (Target × List String) := []
       for (target, index) in targets.zipIdx do
         let pending := remaining[index]!
@@ -663,8 +685,10 @@ def applyRound (objects fresh : List AnyObject) (owner : String) (connections : 
           progressed := true
         remaining := remaining.set index (pending.filter fun o => !ready.any (·.id == o.id))
         waits := waits ++ [(target, describeWaits blocked)]
+        bounded := bounded && blocked.all (·.2.all fun blocker => blocker.internal || blocker.bounded)
       if progressed then continue
       let lines := waits.flatMap (·.2)
+      if bounded then started ← IO.monoMsNow
       if (← IO.monoMsNow) - started > waitLimit then
         throw <| .userError <| "gave up after 5 minutes:\n  " ++ "\n  ".intercalate lines
       if lines != reported then

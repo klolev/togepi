@@ -651,10 +651,11 @@ def versionDefinition : Option String → String
   | some version => s!"def version : String := {literal version}\n\n"
   | none => ""
 
-def pinModule (moduleName version : String) (image : Option Image) : String :=
+def pinModule (moduleName version : String) (image : Option Image) (repository : Option String := none) : String :=
   let image := (image.map fun image =>
     s!"def image : Image := ⟨{literal image.repository}, {literal image.tag}, {literal image.digest}⟩\n\n").getD ""
-  s!"import Togepi\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}{image}end {moduleName}\n"
+  let repository := (repository.map fun repository => s!"def repository : String := {literal repository}\n\n").getD ""
+  s!"import Togepi\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}{image}{repository}end {moduleName}\n"
 
 def releaseModule (moduleName name version data : String) (digest : UInt64) (lookup : Bool) : String :=
   s!"import Togepi.Helm\nimport {moduleName}.Values\nimport Vendor.Schemas\nopen Lean (Json toJson)\nopen Togepi\n\nnamespace {moduleName}\n\n{versionDefinition (some version)}" ++
