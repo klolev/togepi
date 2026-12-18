@@ -22,8 +22,9 @@ def Manifest.exported (manifest : Manifest) : Json :=
     [("cluster", Lean.toJson (o.cluster.map (·.name))),
      ("parent", Lean.toJson (o.cluster.bind fun cluster => List.lookup cluster.name manifest.parents)),
      ("object", o.json), ("version", Lean.toJson o.origin)])
-    ++ manifest.inputs.toArray.map fun input => Json.mkObj
-      [("cluster", Lean.toJson (input.cluster.map (·.name))), ("object", storing input.id []), ("input", true)]
+    ++ manifest.inputs.toArray.map (fun input => Json.mkObj
+      [("cluster", Lean.toJson (input.cluster.map (·.name))), ("object", storing input.id []), ("input", true)])
+    ++ manifest.platforms.toArray.map fun platform => Json.mkObj [("platform", platform.name), ("desired", platform.desired)]
 
 namespace Migration
 
@@ -44,9 +45,13 @@ def withClaims (entry : Entry) : List Entry :=
 def parentOf (item : Json) : Option (String × String) := do
   return (← (item.getObjValAs? String "cluster").toOption, ← (item.getObjValAs? String "parent").toOption)
 
+def platformEntry (name : String) (desired : Json) : Entry :=
+  { cluster := none, id := ⟨platformKind, name, none⟩, json := desired }
+
 def stateOf (exported : Json) : Except String State := do
   let .arr items := exported | throw "expected a list of objects"
   return State.nested (parents := (items.toList.filterMap parentOf).eraseDups) <| items.toList.flatMap fun item =>
+    if let .ok name := item.getObjValAs? String "platform" then [platformEntry name (item.getObjValD "desired")] else
     let object := item.getObjValD "object"
     match ObjectId.ofJson? object with
     | none => []
@@ -60,8 +65,9 @@ def stateOfObjects (objects : List AnyObject) (parents : List (String × String)
       transitions := o.transitions, prune := o.prune, origin := o.origin }
 
 def stateOfManifest (manifest : Manifest) : State :=
-  stateOfObjects manifest.expected manifest.parents ++ manifest.inputs.map fun input =>
-    { cluster := input.cluster.map (·.name), id := input.id, json := storing input.id [], managed := false }
+  stateOfObjects manifest.expected manifest.parents ++ manifest.inputs.map (fun input =>
+    { cluster := input.cluster.map (·.name), id := input.id, json := storing input.id [], managed := false })
+    ++ manifest.platforms.map fun platform => platformEntry platform.name platform.desired
 
 def stateOfLive (cluster : Option String) (owner : String) (live : List Json) (desired : State) : State :=
   live.flatMap fun object => match ObjectId.ofJson? object with
@@ -382,7 +388,8 @@ def Planned.report (planned : Planned) : String :=
     ++ String.join (planned.problems.map (s!"refused: {·}\n"))
 
 def Migration.Key.object (key : Migration.Key) : String :=
-  if key.2.gvk == Migration.clusterKind then s!"cluster {key.2.name}" else toString key.2
+  if key.2.gvk == Migration.clusterKind then s!"cluster {key.2.name}"
+  else if key.2.gvk == Migration.platformKind then s!"platform {key.2.name}" else toString key.2
 
 def Migration.Change.markdown (change : Migration.Change) : String :=
   let fields := change.detail.take 6 |>.map (s!"`{·}`")

@@ -13,6 +13,7 @@ public import Togepi.Core.Kind
 public import Togepi.Core.Object
 public import Togepi.Core.Field
 public import Togepi.Core.Read
+public import Togepi.Core.Platform
 public import Togepi.Core.Bundle
 public import Togepi.Core.CustomKind
 public import Togepi.Core.Yaml

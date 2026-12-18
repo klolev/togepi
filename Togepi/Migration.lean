@@ -13,10 +13,12 @@ abbrev Key := Option String × ObjectId
 
 def clusterKind : GVK := ⟨"togepi", "", "Cluster"⟩
 
+def platformKind : GVK := ⟨"togepi", "", "Platform"⟩
+
 def Key.describe (key : Key) : String :=
   match key.1 with
   | some parent => if key.2.gvk == clusterKind then s!"cluster {key.2.name} under {parent}" else s!"{key.2} on {parent}"
-  | none => toString key.2
+  | none => if key.2.gvk == platformKind then s!"platform {key.2.name}" else toString key.2
 
 
 structure Entry where

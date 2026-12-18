@@ -16,7 +16,9 @@ meta def stringLits? (e : Expr) : Option (List String) :=
 
 open Elab Tactic Meta in
 elab "names_absent " message:str : tactic => do
-  let some (_, names, empty) := (← instantiateMVars (← getMainTarget)).eq? | throwError "names_absent: unexpected goal"
+  let target ← instantiateMVars (← getMainTarget)
+  if target.hasSyntheticSorry then (← getMainGoal).admit; return
+  let some (_, names, empty) := target.eq? | throwError "names_absent: unexpected goal"
   let reduced ← reduce names
   match stringLits? reduced with
   | some [] => evalTactic (← `(tactic| rfl))

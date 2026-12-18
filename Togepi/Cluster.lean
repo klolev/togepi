@@ -388,6 +388,11 @@ structure Connections where
   supplied : List (String × Kubeconfig) := []
   context : Option String := none
   clusters : List ClusterNode := []
+  settings : List (String × Json) := []
+  platforms : List Platform := []
+
+def Connections.access (connections : Connections) (platform : Platform) : Platform.Access :=
+  { settings := (connections.settings.lookup platform.name).getD .null }
 
 def Connections.node (connections : Connections) (cluster : Cluster) : ClusterNode :=
   (connections.clusters.find? (·.name == cluster.name)).getD { name := cluster.name }
@@ -401,7 +406,7 @@ def Connections.load (context : Option String) : IO Connections := do
   let supplied := entries.toList.map fun (name, entry) =>
     let text (field : String) := (entry.getObjValAs? String field).toOption
     (name, { name, context := text "context", path := text "kubeconfig" : Kubeconfig })
-  return { supplied, context }
+  return { supplied, context, settings := entries.toList }
 
 def Connections.reach (connections : Connections) (cluster : Option Cluster) : IO (Option Kubeconfig) :=
   through cluster (connections.clusters.length + 1)
@@ -413,6 +418,10 @@ where
     | { connection := .supplied, .. } => match connections.supplied.lookup cluster.name with
       | some kubeconfig => return some kubeconfig
       | none => throw <| .userError s!"there is no connection for cluster {cluster}: add it to {connectionsFile}"
+    | { connection := .platform name, .. } => do
+      let some platform := connections.platforms.find? (·.name == name)
+        | throw <| .userError s!"cluster {cluster} is reached through platform {name}, which the manifest doesn't declare"
+      return (← platform.kubeconfig (connections.access platform) cluster.name).map fun contents => { name := cluster.name, contents }
     | { parent := none, .. } => throw <| .userError s!"cluster {cluster} reads its kubeconfig from a Secret but isn't nested in a cluster"
     | { parent := some parent, connection := .stored ns name key, .. } => do
       let some via ← through (some parent) fuel | return none
@@ -425,6 +434,7 @@ where
 def Connections.waitingFor (connections : Connections) (cluster : Cluster) : String :=
   match connections.node cluster with
   | { parent := some parent, connection := .stored ns name key, .. } => s!"Secret {ns}/{name} key {key} in {parent} to reach {cluster}"
+  | { connection := .platform name, .. } => s!"platform {name} to serve {cluster}"
   | _ => s!"a connection to {cluster}"
 
 def Kubeconfig.uid (cluster : Kubeconfig) : IO String :=
@@ -479,7 +489,7 @@ structure Resolution where
   problems : List String
 
 def Manifest.connect (manifest : Manifest) (connections : Connections) : Connections :=
-  { connections with clusters := manifest.clusters }
+  { connections with clusters := manifest.clusters, platforms := manifest.platforms }
 
 /-- Values given to this run, which are written once their namespace exists. -/
 abbrev Supplied := List (External × List (String × String))
@@ -644,7 +654,10 @@ def Manifest.diff (manifest : Manifest) (owner : String) (connections : Connecti
   resolution.check
   let (targets, unreachable) ← targetsOf resolution.objects owner connections resolution.waiting.isEmpty [] resolution.externals
   let named := resolution.objects.any (·.cluster.isSome)
-  return String.join (← targets.mapM fun target => return target.heading named (← target.diff owner))
+  let platforms ← manifest.platforms.mapM fun platform => do
+    let changes ← platform.diff (connections.access platform)
+    return if changes.isEmpty then "" else s!"# platform {platform.name}\n" ++ String.join (changes.map (s!"{·}\n"))
+  return String.join platforms ++ String.join (← targets.mapM fun target => return target.heading named (← target.diff owner))
     ++ String.join ((resolution.waiting ++ unreachable).map (s!"waiting for {·}\n"))
 
 def applyRound (objects fresh : List AnyObject) (owner : String) (connections : Connections) (prune : Bool)
@@ -713,6 +726,10 @@ def Manifest.apply (manifest : Manifest) (owner : String) (connections : Connect
     (replace : List (Option String × ObjectId) := []) (checked : Option (List (Option String × ObjectId)) := none)
     (supplied : Supplied := []) : IO String := do
   let connections := manifest.connect connections
+  for platform in manifest.platforms do
+    let output ← platform.apply (connections.access platform)
+    unless output.isEmpty do IO.print s!"# platform {platform.name}\n{output}"
+    (← IO.getStdout).flush
   let current ← IO.mkRef (none : Option Kubeconfig)
   let started ← IO.monoMsNow
   let mut applied : List (Option String × ObjectId) := []

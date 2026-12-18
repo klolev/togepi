@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "volume.Config": {
+      "properties": {
+        "apiVersion": { "enum": ["v1alpha1"], "description": "apiVersion is the API version of the resource." },
+        "kind": { "enum": ["VolumeConfig"], "description": "kind is the kind of the resource." },
+        "name": { "type": "string", "description": "Name of the volume." },
+        "provisioning": { "$ref": "#/$defs/volume.Provisioning" }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": ["apiVersion", "kind", "name"]
+    },
+    "volume.Provisioning": {
+      "properties": {
+        "maxSize": { "type": "string" },
+        "grow": { "type": "boolean" }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "machine.Config": {
+      "properties": {
+        "version": { "enum": ["v1alpha1"] },
+        "nodeLabels": {
+          "patternProperties": { ".*": { "type": "string" } },
+          "additionalProperties": false,
+          "type": "object"
+        },
+        "role": { "enum": ["controlplane", "worker"] }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": ["version"]
+    }
+  },
+  "oneOf": [{ "$ref": "#/$defs/volume.Config" }, { "$ref": "#/$defs/machine.Config" }]
+}

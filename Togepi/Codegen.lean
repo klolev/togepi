@@ -308,6 +308,8 @@ structure FieldType where
   violations : Option (String → String) := none
   transitions : Option (String → String → String) := none
   named : Option String := none
+  /-- The only value the field can have, so a required field defaults to it. -/
+  fixed : Option String := none
   deriving Inhabited
 
 structure CelReport where
@@ -443,8 +445,11 @@ def transitionTerms (path : String) (fields : List (String × Json × FieldType)
 def emit (declaration : String) : GenM Unit := modify fun s => { s with declarations := s.declarations.push declaration }
 
 def enumType (name : String) (schema : Json) (values : List String) (path : String) : GenM FieldType := do
+  let fixed := match values with
+    | [value] => some s!".{identifier value}"
+    | _ => none
   let key ← shapeKey path ["enum"] schema
-  if let some shared := (← get).shared.lookup key then return { type := shared }
+  if let some shared := (← get).shared.lookup key then return { type := shared, fixed }
   let name ← freshName name
   remember key name
   let constructors := values.map fun v => s!"  | {identifier v}\n"
@@ -452,7 +457,7 @@ def enumType (name : String) (schema : Json) (values : List String) (path : Stri
   let names := values.map fun v => s!"    | .{identifier v} => {literal v}\n"
   let decoders := values.map fun v => s!"    | .str {literal v} => pure .{identifier v}\n"
   emit s!"{docComment "" (str? schema "description")}inductive {name} where\n{String.join constructors}\ninstance : ToJson {name} where\n  toJson\n{String.join cases}\ninstance : FromJson {name} where\n  fromJson?\n{String.join decoders}    | _ => .error {literal s!"expected one of {", ".intercalate values}"}\n\ninstance : ToString {name} where\n  toString\n{String.join names}"
-  return { type := name }
+  return { type := name, fixed }
 
 mutual
 
@@ -530,7 +535,7 @@ partial def structSource (name parameter : String) (description : Option String)
     (requiredFields : List String) : String :=
   let declaration := fields.map fun (field, fieldSchema, t) =>
     let doc := docComment "  " (str? fieldSchema "description")
-    if requiredFields.contains field then s!"{doc}  {identifier field} : {t.type}\n"
+    if requiredFields.contains field then s!"{doc}  {identifier field} : {t.type}{(t.fixed.map (s!" := {·}")).getD ""}\n"
     else match t.empty with
       | some empty => s!"{doc}  {identifier field} : {t.type} := {empty}\n"
       | none => s!"{doc}  {identifier field} : Option {parenthesized t.type} := none\n"

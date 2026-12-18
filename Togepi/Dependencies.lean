@@ -4,8 +4,11 @@ public import Togepi.Core.KeyMap
 public import Togepi.Core.Check
 public import Togepi.Semver
 public import Togepi.Core.Image
+public import Lean.Data.Json
 
 @[expose] public section
+
+open Lean (Json)
 
 namespace Togepi
 
@@ -34,6 +37,8 @@ structure Dependency where
   version : Version
   source : Source
   substituteVars : Bool := false
+  /-- Reads the downloaded files as a JSON Schema document and picks the schemas that become Lean structures, by name. -/
+  types : Option (Json → Except String (List (String × Json))) := none
 
 def Dependency.followed? (d : Dependency) : Option String :=
   match d.version with

@@ -1,6 +1,8 @@
 module
 
 public import Togepi.Core.Read
+public import Togepi.Core.Platform
+public import Togepi.Core.Check
 public import Togepi.Core.Question
 public import Togepi.Core.Yaml
 public import Togepi.Admission
@@ -136,7 +138,7 @@ def Bundle.clusterProblems (clusters : List ClusterNode) (objects : List AnyObje
     (s!"cluster {·} is declared in more than one place or with different connections")
   ++ ((objects.filterMap (·.cluster)).eraseDups.filter fun cluster => !nodes.any (·.name == cluster.name)).map
     (s!"cluster {·} is only declared after a read: move the read inside its cluster block")
-  ++ (nodes.filter fun node => node.parent.isNone && node.connection != .supplied).map
+  ++ (nodes.filter fun node => node.parent.isNone && node.connection matches .stored ..).map
     (s!"cluster {·.name} reads its kubeconfig from a Secret, so it has to be nested in the cluster holding that Secret")
 
 def AnyObject.shape (o : AnyObject) : AnyObject :=
@@ -520,8 +522,11 @@ structure Manifest where
   bundle : Bundle
   deferred : List Deferred := []
   clusters : List ClusterNode := []
+  platforms : List Platform := []
   acknowledged : List ObjectId := []
   valid : Manifest.Valid clusters bundle.objects deferred := by valid_manifest
+  distinctPlatforms : Platform.duplicates (platforms.map (·.name)) = [] := by
+    names_absent "platforms are declared more than once"
 
 instance : ToJson Manifest where
   toJson m := toJson m.bundle

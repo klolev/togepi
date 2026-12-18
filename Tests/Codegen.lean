@@ -2,6 +2,7 @@ import Togepi.Generate
 import Tests.Regenerate
 import Tests.Generated.Widget
 import Tests.Generated.Widgets
+import Tests.Generated.Machine
 import Regex
 open Lean Togepi
 
@@ -186,5 +187,13 @@ Widget prod/a-very-long-widget: widget names are at most 12 characters
 -/
 #guard_msgs in
 example : Manifest := .of (namespaced "prod" longName)
+
+open Tests.Generated.Machine in
+#guard (toJson ({ name := "EPHEMERAL", provisioning := some { maxSize := "40Gi" } } : VolumeConfig)).compress ==
+  "{\"apiVersion\":\"v1alpha1\",\"kind\":\"VolumeConfig\",\"name\":\"EPHEMERAL\",\"provisioning\":{\"maxSize\":\"40Gi\"}}"
+
+open Tests.Generated.Machine in
+#guard (toJson ({ nodeLabels := { "zone" := "a" }, role := some .worker } : MachineConfig)).compress ==
+  "{\"nodeLabels\":{\"zone\":\"a\"},\"role\":\"worker\",\"version\":\"v1alpha1\"}"
 
 end Tests.Codegen

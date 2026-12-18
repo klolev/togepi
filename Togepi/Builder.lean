@@ -14,6 +14,7 @@ structure Declarations where
   waits : List ObjectId := []
   deferred : List Deferred := []
   clusters : List ClusterNode := []
+  platforms : List Platform := []
 
 structure Builder (α : Type) where
   state : StateM Declarations α
@@ -149,12 +150,27 @@ def cluster (target : Cluster) (body : Builder Unit) (via : Connection := .suppl
         { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits
                         cluster := deferred.cluster <|> some target }
       clusters := d.clusters ++ { name := target.name, connection := via } :: declared.clusters.map fun node =>
-        { node with parent := node.parent <|> some target.name } }
+        { node with parent := node.parent <|> some target.name }
+      platforms := d.platforms ++ declared.platforms }
+
+/-- Declares a platform; the clusters declared in `body` are reached through it. -/
+def platform (target : Platform) (body : Builder Unit) : Builder Unit :=
+  let declared := body.declarations
+  Builder.emit declared.objects *> Builder.modify fun d =>
+    { d with
+      deferred := d.deferred ++ declared.deferred.map fun deferred =>
+        { deferred with stage := deferred.stage + d.stage, waits := deferred.waits ++ d.waits }
+      clusters := d.clusters ++ declared.clusters.map fun node =>
+        if node.parent.isNone && node.connection == .supplied then { node with connection := .platform target.name } else node
+      platforms := d.platforms ++ target :: declared.platforms }
 
 def Manifest.of (fleet : Fleet Unit)
     (valid : Manifest.Valid fleet.builder.declarations.clusters fleet.builder.bundle.objects
       fleet.builder.declarations.deferred := by valid_manifest)
+    (distinctPlatforms : Platform.duplicates (fleet.builder.declarations.platforms.map (·.name)) = [] := by
+      names_absent "platforms are declared more than once")
     (acknowledged : List ObjectId := []) : Manifest :=
-  ⟨fleet.builder.bundle, fleet.builder.declarations.deferred, fleet.builder.declarations.clusters, acknowledged, valid⟩
+  ⟨fleet.builder.bundle, fleet.builder.declarations.deferred, fleet.builder.declarations.clusters,
+    fleet.builder.declarations.platforms, acknowledged, valid, distinctPlatforms⟩
 
 end Togepi

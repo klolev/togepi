@@ -47,7 +47,12 @@ partial def normalize (document : Json) (followed : List String) (schema : Json)
     | ["array"] => Json.mkObj ([("type", .str "array"), ("items", normalized (schema.getObjValD "items"))] ++ described)
     | ["object"] =>
       let properties := Json.mkObj ((Codegen.properties schema).map fun (name, property) => (name, normalized property))
-      let additional := schema.getObjValD "additionalProperties"
+      let patterned := match Codegen.obj? schema "patternProperties" with
+        | some (.obj patterns) => match patterns.toList with
+          | [(".*", values)] => some values
+          | _ => none
+        | _ => none
+      let additional := patterned.getD (schema.getObjValD "additionalProperties")
       let closed := additional == .bool false && (Codegen.obj? schema "patternProperties").isNone
       Json.mkObj ([("type", .str "object"), ("known", properties)]
         ++ (if closed then [("properties", properties), ("required", toJson (Codegen.required schema))] else [])
@@ -151,6 +156,15 @@ end Values
 structure ValuesModule where
   source : String
   definitions : List String
+
+/-- A structure for each named schema, with `$ref`s into the document resolved. -/
+def Codegen.schemaModule (moduleName version : String) (document : Json) (schemas : List (String × Json)) : String :=
+  let generate : Codegen.GenM Unit := schemas.forM fun (name, schema) => do
+    let (generated, _, _) ← Codegen.structType name (Values.normalize document [] schema) [] ""
+    unless generated == name do Codegen.emit s!"abbrev {name} := {generated}\n"
+  let ((), state) := generate.run { anywhere := true }
+  s!"import Togepi\nopen Lean (Json ToJson toJson FromJson fromJson? JsonNumber)\nopen Togepi\n\nnamespace {moduleName}\n\n" ++
+  s!"def version : String := {Codegen.literal version}\n\n{"\n".intercalate state.declarations.toList}\nend {moduleName}\n"
 
 def Codegen.valuesModule (moduleName : String) (package : Helm.Package) (schemas : Schemas) : Except String ValuesModule := do
   let { shape, pages } ← Reader.readPackage package

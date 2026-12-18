@@ -24,7 +24,11 @@ def generated : IO (List (System.FilePath × String)) := do
   let schemas := Codegen.schemasModule (hash definitions) ["Tests.Generated.Widget"] widget.customKinds
   let placed (source : String) := source.replace "Vendor" "Tests.Generated"
   let gadget ← IO.ofExcept (Codegen.valuesModule "Tests.Generated.Gadget" (← readChart "Tests/Fixtures/gadget") (Schemas.load "[]"))
-  return [("Tests/Generated/Widget.lean", widget.source), ("Tests/Generated/WidgetHistory.lean", history.source),
+  let document ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile "Tests/Fixtures/machine.schema.json"))
+  let picked := [("VolumeConfig", "volume.Config"), ("MachineConfig", "machine.Config")].map fun (name, definition) =>
+    (name, (document.getObjValD "$defs").getObjValD definition)
+  let machine := Codegen.schemaModule "Tests.Generated.Machine" "v1.0.0" document picked
+  return [("Tests/Generated/Machine.lean", machine), ("Tests/Generated/Widget.lean", widget.source), ("Tests/Generated/WidgetHistory.lean", history.source),
     ("Tests/Generated/Widgets.lean", placed bundle),
     ("Tests/Generated/Schemas.json", definitions), ("Tests/Generated/Schemas.lean", placed schemas), ("Tests/Generated/Gadget.lean", gadget.source)]
 

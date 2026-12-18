@@ -44,15 +44,21 @@ inductive Content
   | pin
   | chart (package : Helm.Package)
   | documents (text : String) (objects : List Json)
+  | schemas (module : String)
 
 def Content.crds : Content → List Json
-  | .pin => []
+  | .pin | .schemas _ => []
   | .chart package => package.definedCrds
   | .documents _ objects => objects.filter Helm.isCrd
 
 def contentOf (cache : System.FilePath) (name : String) (d : Dependency) (locked : LockEntry) : IO Content := do
   let paths ← locked.artifacts.mapM (cachedArtifact cache)
   if paths.isEmpty then return .pin
+  if let some pick := d.types then
+    let [path] := paths | throw <| .userError s!"{name}: a schema dependency downloads one file"
+    let document ← IO.ofExcept ((Json.parse (← IO.FS.readFile path)).mapError (IO.userError s!"{name}: {·}"))
+    let picked ← IO.ofExcept ((pick document).mapError (IO.userError s!"{name}: {·}"))
+    return .schemas (Codegen.schemaModule s!"Vendor.{Codegen.pascal name}" locked.version document picked)
   let .helm .. := d.source | do
     let text := "\n---\n".intercalate (← paths.mapM IO.FS.readFile)
     return .documents text (← IO.ofExcept (Yaml.parse text))
@@ -113,7 +119,7 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
   let mut used : List String := []
   let mut kinds : List (String × List String) := []
   let schemas := Schemas.load (Schemas.definitionsSource (contents.flatMap (·.2.2.2.crds)))
-  let checked := contents.any fun (_, _, _, content) => !(content matches .pin)
+  let checked := contents.any fun (_, _, _, content) => !(content matches .pin | .schemas _)
   if checked then
     if contents.any (Codegen.pascal ·.1 == "Schemas") then throw <| .userError "a dependency can't be named schemas"
     let definitions := Schemas.definitionsSource (contents.flatMap (·.2.2.2.crds))
@@ -169,6 +175,9 @@ def generate (dependencies : Dependencies) (lock : List (String × LockEntry)) (
       for skipped in report.skipped do IO.println s!"  {skipped}"
     match content with
     | .pin => pure ()
+    | .schemas source => do
+      IO.FS.writeFile (output / s!"{Codegen.pascal name}.lean") source
+      modules := modules.push moduleName
     | .chart package => do
       let data := package.toJson.compress
       IO.FS.createDirAll directory

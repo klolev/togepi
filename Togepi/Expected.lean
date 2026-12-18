@@ -74,7 +74,8 @@ def Manifest.toYaml (m : Manifest) : String :=
   let decides := (Deferred.samples (fun _ => false) sampleDepth m.deferred).2.map (·.toLiveObject)
   let values := m.externals.map fun external =>
     s!"# {external.toLiveObject} is {if external.producers.isNone then "supplied" else "produced"} when applied{if decides.contains external.toLiveObject then ", so what it decides below is a stand-in" else ""}\n"
-  String.join values ++ "---\n".intercalate ((Bundle.clusters m.expected).map fun cluster =>
+  let platforms := m.platforms.map fun platform => s!"# platform {platform.name}\n" ++ Json.toYamlDocuments [platform.desired]
+  String.join values ++ "---\n".intercalate (platforms ++ (Bundle.clusters m.expected).map fun cluster =>
     (cluster.map (s!"# {·}\n")).getD "" ++ Json.toYamlDocuments ((m.expected.filter (·.cluster == cluster)).map (·.json)))
 
 end Togepi

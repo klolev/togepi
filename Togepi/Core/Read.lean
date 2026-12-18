@@ -12,6 +12,7 @@ namespace Togepi
 inductive Connection where
   | supplied
   | stored (ns : Namespace) (name key : String)
+  | platform (name : String)
   deriving DecidableEq, Repr
 
 structure Cluster where
