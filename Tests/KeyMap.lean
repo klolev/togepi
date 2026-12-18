@@ -24,6 +24,18 @@ example (app : String) : KeyMap Nat := { (app) := 1, "sidecar" := 2 }
 
 example (app : String) : KeyMap Nat := { (app) := 1 }
 
+def base (v : String) : StringMap := { "a" := v, "b" := "x" }
+
+example (v : String) : StringMap := (base v).append { "c" := v }
+
+/--
+error: could not synthesize default value for parameter 'unique' using tactics
+---
+error: duplicate keys: b
+-/
+#guard_msgs in
+example (v : String) : StringMap := (base v).append { "b" := v }
+
 #guard (KeyMap.ofList [("b", 1), ("a", 2)]).keys == ["b", "a"]
 
 #guard ({ "b" := 1, "a" := 2, } : KeyMap Nat).keys == ["b", "a"]

@@ -11,12 +11,17 @@ namespace Togepi
 
 open Lean Elab Tactic Meta in
 elab "unique_keys" : tactic => do
-  let keys ← reduce (← instantiateMVars (← getMainTarget)).appArg!
-  if let some (_, keys) := keys.listLit? then
-    let keys := keys.filterMap fun | .lit (.strVal k) => some k | _ => none
+  let target ← instantiateMVars (← getMainTarget)
+  let reduced ← reduce target.appArg!
+  if let some (_, elements) := reduced.listLit? then
+    let keys := elements.filterMap fun | .lit (.strVal k) => some k | _ => none
     let duplicates := (keys.filter fun k => keys.count k > 1).eraseDups
     unless duplicates.isEmpty do
       throwError "duplicate keys: {String.intercalate ", " duplicates}"
+    if keys.length == elements.length then
+      replaceMainGoal [← (← getMainGoal).change (mkApp target.appFn! reduced)]
+      evalTactic (← `(tactic| decide))
+      return
   try evalTactic (← `(tactic| simp +decide)) catch _ => pure ()
   let remaining ← getGoals
   unless remaining.isEmpty do

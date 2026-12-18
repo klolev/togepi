@@ -36,6 +36,7 @@ def single (ns : Namespace) (name := "single") :=
   { metadata := { name := name }
     body :=
       { labels := { "app" := "single" }
+        strategy := .recreate
         spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (data ns) } } } } } }
 
 def many (ns : Namespace) (replicas : Nat) (name := "many") :=
@@ -49,7 +50,34 @@ def many (ns : Namespace) (replicas : Nat) (name := "many") :=
 #guard (toJson (data "prod")).compress ==
   "{\"apiVersion\":\"v1\",\"kind\":\"PersistentVolumeClaim\",\"metadata\":{\"name\":\"data\",\"namespace\":\"prod\"},\"spec\":{\"accessModes\":[\"ReadWriteOnce\"],\"resources\":{\"requests\":{\"storage\":\"10Gi\"}},\"storageClassName\":\"fast\"}}"
 #guard (toJson (single "prod")).compress ==
-  "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"single\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"single\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"single\"}},\"spec\":{\"containers\":[{\"image\":\"worker\",\"name\":\"worker\",\"volumeMounts\":[{\"mountPath\":\"/data\",\"name\":\"pvc-data\"}]}],\"volumes\":[{\"name\":\"pvc-data\",\"persistentVolumeClaim\":{\"claimName\":\"data\"}}]}}}}"
+  "{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"single\",\"namespace\":\"prod\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"single\"}},\"strategy\":{\"type\":\"Recreate\"},\"template\":{\"metadata\":{\"labels\":{\"app\":\"single\"}},\"spec\":{\"containers\":[{\"image\":\"worker\",\"name\":\"worker\",\"volumeMounts\":[{\"mountPath\":\"/data\",\"name\":\"pvc-data\"}]}],\"volumes\":[{\"name\":\"pvc-data\",\"persistentVolumeClaim\":{\"claimName\":\"data\"}}]}}}}"
+
+/--
+error: could not synthesize default value for field 'exclusiveRollout' of 'Togepi.Deployment' using tactics
+---
+error: ReadWriteOnce claims can't be mounted by the old and new pods of a rolling update: use strategy := .recreate, or a maxSurge of 0: data
+-/
+#guard_msgs in
+example (ns : Namespace) :=
+  Object.of (Deployment StringMap []) ns
+  { metadata := { name := "rolling" }
+    body :=
+      { labels := { "app" := "rolling" }
+        spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (data ns) } } } } } }
+
+def stopFirst (ns : Namespace) :=
+  Object.of (Deployment StringMap []) ns
+  { metadata := { name := "stop-first" }
+    body :=
+      { labels := { "app" := "stop-first" }
+        strategy := .rollingUpdate { maxSurge := some 0, maxUnavailable := some "100%" }
+        spec := {
+          containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (data ns) } } }
+          automountServiceAccountToken := some false } } }
+
+#guard ((toJson (stopFirst "prod")).getObjValD "spec" |>.getObjValD "strategy").compress ==
+  "{\"rollingUpdate\":{\"maxSurge\":0,\"maxUnavailable\":\"100%\"},\"type\":\"RollingUpdate\"}"
+#guard ((toJson (stopFirst "prod")).getObjValD "spec" |>.getObjValD "template" |>.getObjValD "spec" |>.getObjValD "automountServiceAccountToken") == false
 
 /--
 error: could not synthesize default value for field 'singleReplicaClaims' of 'Togepi.Deployment' using tactics
@@ -62,6 +90,7 @@ example (ns : Namespace) :=
   { metadata := { name := "many" }
     body :=
       { replicas := 3
+        strategy := .recreate
         labels := { "app" := "many" }
         spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (data ns) } } } } } }
 
@@ -76,6 +105,7 @@ example (ns : Namespace) (replicas : Nat) :=
   { metadata := { name := "many" }
     body :=
       { replicas := replicas
+        strategy := .recreate
         labels := { "app" := "many" }
         spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (data ns) } } } } } }
 
@@ -90,6 +120,7 @@ example (ns : Namespace) (claim : Object PersistentVolumeClaim ns) :=
   { metadata := { name := "generic" }
     body :=
       { replicas := 2
+        strategy := .recreate
         labels := { "app" := "generic" }
         spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim claim } } } } } }
 

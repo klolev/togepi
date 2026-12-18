@@ -260,6 +260,7 @@ def Container.uses (containers : KeyMap (Container ns)) : List ObjectId :=
 structure PodSpec (ports : List String) (ns : Namespace) where
   containers : KeyMap (Container ns)
   serviceAccount : Option (Reference ServiceAccount ns) := none
+  automountServiceAccountToken : Option Bool := none
   runtimeClass : Option (Reference RuntimeClass ()) := none
   hostUsers : Option Bool := none
   securityContext : PodSecurityContext := {}
@@ -303,6 +304,7 @@ instance : ToJson (PodSpec ports ns) where
   toJson s := compactObject
     [ ("containers", s.containers.toNamedList), ("volumes", toJson s.volumes)
     , ("serviceAccountName", toJson (s.serviceAccount.map (·.name)))
+    , ("automountServiceAccountToken", toJson s.automountServiceAccountToken)
     , ("runtimeClassName", toJson (s.runtimeClass.map (·.name))), ("hostUsers", toJson s.hostUsers)
     , ("securityContext", toJson s.securityContext) ]
 

@@ -76,6 +76,7 @@ def own (ns : Namespace) : Object (Deployment StringMap []) ns :=
   { metadata.name := "own"
     body := {
       labels := { "app" := "own" }
+      strategy := .recreate
       spec := { containers := { "worker" := { image := "worker", volumeMounts := { "/data" := Volume.claim (data ns) } } } } } }
 
 #guard problems (namespaced "apps" fun ns => ado
