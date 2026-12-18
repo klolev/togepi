@@ -60,6 +60,10 @@ example := Generated.Widgets.bundle { NAMESPACE := "gears" }
 #guard ["spec", "end", "x-kubernetes", "_ok", "9lives"].map Codegen.identifier == ["spec", "«end»", "«x-kubernetes»", "_ok", "«9lives»"]
 #guard Codegen.literal "a\"b\\c\nd\x01" == "\"a\\\"b\\\\c\\nd\\x01\""
 
+#guard ((Codegen.schemaModule "Extensions" "v1" .null
+  [("Extension", Json.mkObj [("type", "string"), ("enum", toJson ["siderolabs/gvisor", "siderolabs/kata-containers"])])]).splitOn
+  "inductive Extension where\n  | «siderolabs/gvisor»\n  | «siderolabs/kata-containers»\n").length == 2
+
 end Tests.Codegen
 
 namespace Tests.Codegen
@@ -69,6 +73,10 @@ namespace Tests.Codegen
 instance : Readiness Generated.V1.Widget := ⟨some (.condition "Available")⟩
 
 #guard (widget : AnyObject).readyCheck? == some (.condition "Available")
+
+#guard ((Codegen.schemaModule "Extensions" "v1" .null
+  [("Extension", Json.mkObj [("type", "string"), ("enum", toJson ["siderolabs/gvisor", "siderolabs/kata-containers"])])]).splitOn
+  "inductive Extension where\n  | «siderolabs/gvisor»\n  | «siderolabs/kata-containers»\n").length == 2
 
 end Tests.Codegen
 
@@ -149,6 +157,10 @@ def transitions (old new : Object Generated.V1.Widget "prod") : List String := (
   ["the deployed object doesn't fit this version's types: spec: size: expected one of Small, Large"]
 #guard ((Decode.like (deployed "prod").body (toJson (deployed "prod"))).toOption.map toJson) == some (toJson (deployed "prod").body)
 
+#guard ((Codegen.schemaModule "Extensions" "v1" .null
+  [("Extension", Json.mkObj [("type", "string"), ("enum", toJson ["siderolabs/gvisor", "siderolabs/kata-containers"])])]).splitOn
+  "inductive Extension where\n  | «siderolabs/gvisor»\n  | «siderolabs/kata-containers»\n").length == 2
+
 end Tests.Codegen
 
 namespace Tests.Codegen
@@ -171,6 +183,10 @@ def haystacks : List String :=
     unless Togepi.Cel.matchesRegex (Regex.Syntax.Parser.parse! pattern) haystack == expected do
       IO.println s!"{pattern} on {repr haystack}: lean-regex says {expected}"
   IO.println s!"the derivative matcher agrees with lean-regex on {cases.length} cases"
+
+#guard ((Codegen.schemaModule "Extensions" "v1" .null
+  [("Extension", Json.mkObj [("type", "string"), ("enum", toJson ["siderolabs/gvisor", "siderolabs/kata-containers"])])]).splitOn
+  "inductive Extension where\n  | «siderolabs/gvisor»\n  | «siderolabs/kata-containers»\n").length == 2
 
 end Tests.Codegen
 
@@ -195,5 +211,9 @@ open Tests.Generated.Machine in
 open Tests.Generated.Machine in
 #guard (toJson ({ nodeLabels := { "zone" := "a" }, role := some .worker } : MachineConfig)).compress ==
   "{\"nodeLabels\":{\"zone\":\"a\"},\"role\":\"worker\",\"version\":\"v1alpha1\"}"
+
+#guard ((Codegen.schemaModule "Extensions" "v1" .null
+  [("Extension", Json.mkObj [("type", "string"), ("enum", toJson ["siderolabs/gvisor", "siderolabs/kata-containers"])])]).splitOn
+  "inductive Extension where\n  | «siderolabs/gvisor»\n  | «siderolabs/kata-containers»\n").length == 2
 
 end Tests.Codegen

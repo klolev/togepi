@@ -160,7 +160,10 @@ structure ValuesModule where
 /-- A structure for each named schema, with `$ref`s into the document resolved. -/
 def Codegen.schemaModule (moduleName version : String) (document : Json) (schemas : List (String × Json)) : String :=
   let generate : Codegen.GenM Unit := schemas.forM fun (name, schema) => do
-    let (generated, _, _) ← Codegen.structType name (Values.normalize document [] schema) [] ""
+    let schema := Values.normalize document [] schema
+    let generated ← match (schema.getObjValAs? (List String) "enum").toOption with
+      | some values@(_ :: _) => pure (← Codegen.enumType name schema values "").type
+      | _ => pure (← Codegen.structType name schema [] "").1
     unless generated == name do Codegen.emit s!"abbrev {name} := {generated}\n"
   let ((), state) := generate.run { anywhere := true }
   s!"import Togepi\nopen Lean (Json ToJson toJson FromJson fromJson? JsonNumber)\nopen Togepi\n\nnamespace {moduleName}\n\n" ++

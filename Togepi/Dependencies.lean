@@ -37,7 +37,7 @@ structure Dependency where
   version : Version
   source : Source
   substituteVars : Bool := false
-  /-- Reads the downloaded files as a JSON Schema document and picks the schemas that become Lean structures, by name. -/
+  /-- Reads the downloaded file as JSON and picks the JSON Schemas that become Lean types, by name. -/
   types : Option (Json → Except String (List (String × Json))) := none
 
 def Dependency.followed? (d : Dependency) : Option String :=
